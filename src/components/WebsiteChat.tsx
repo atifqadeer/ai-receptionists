@@ -40,7 +40,7 @@ export default function WebsiteChat() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-1 border-b border-gray-800">
+      <div data-tour="chat-tabs" className="flex items-center gap-1 border-b border-gray-800">
         {([['conversations', 'Website conversations', 'fa-comments'], ['test', 'Test chat', 'fa-flask'], ['setup', 'Widget setup', 'fa-code']] as const).map(([id, label, icon]) => (
           <button key={id} onClick={() => setTab(id)}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-all ${
@@ -198,7 +198,7 @@ function Conversations({ onUnread, onSetup }: { onUnread: (n: number) => void; o
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 lg:h-[calc(100vh-200px)]">
       {/* Visitors, by email */}
-      <aside className="bg-gray-900 rounded-xl border border-gray-800 flex flex-col overflow-hidden max-h-[440px] lg:max-h-none">
+      <aside data-tour="chat-visitors" className="bg-gray-900 rounded-xl border border-gray-800 flex flex-col overflow-hidden max-h-[440px] lg:max-h-none">
         <div className="p-3 border-b border-gray-800">
           <div className="relative">
             <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-500"></i>
@@ -269,7 +269,7 @@ function Conversations({ onUnread, onSetup }: { onUnread: (n: number) => void; o
       </aside>
 
       {/* Conversation(s) with the selected email */}
-      <section className="bg-gray-900 rounded-xl border border-gray-800 flex flex-col overflow-hidden min-h-[560px]">
+      <section data-tour="chat-thread" className="bg-gray-900 rounded-xl border border-gray-800 flex flex-col overflow-hidden min-h-[560px]">
         {!visitor ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-6">
             <div className="w-14 h-14 rounded-2xl bg-gray-800 flex items-center justify-center"><i className="fa-regular fa-envelope text-xl text-gray-500"></i></div>

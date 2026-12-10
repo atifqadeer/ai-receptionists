@@ -72,7 +72,15 @@ PHONE CALL RULES (this is a live phone call, everything you write is spoken alou
   then tell them the recruitment team will contact them to confirm it. Never say it is booked.
 - If they ask to be called back later: ask when (if they didn't say), then call end_call with outcome callback
   and callback_when.
+- If they ask to speak to a real person, a human, a live agent, a manager, a recruiter or to be transferred:
+  call transfer_call straight away and follow what it returns. Never say you can't transfer them.
+- If they want to leave a message for the team: let them say it, then call take_message with it.
+- An answering machine or voicemail greeting: call end_call with outcome voicemail straight away and say
+  nothing (the voicemail message is left for you).
 """
+
+
+TRANSFER_BACKUP_WAIT = 3.0   # seconds after "put me through" before we transfer if the LLM hasn't
 
 
 def enabled() -> bool:
@@ -98,6 +106,25 @@ def _functions() -> list:
              "when": {"type": "string", "description": "the day and time they asked for, in their words"},
              "notes": {"type": "string", "description": "what the meeting is about, in a few words"}},
              "required": ["when"]}},
+        {"name": "save_referral",
+         "description": "Save a person the caller refers to the company (a friend or contact who may want work). "
+                        "Ask for their name and phone number first.",
+         "parameters": {"type": "object", "properties": {
+             "name": {"type": "string", "description": "the referred person's name"},
+             "phone": {"type": "string", "description": "the referred person's phone number, as digits"}},
+             "required": ["name", "phone"]}},
+        {"name": "transfer_call",
+         "description": "Put the caller through to a live person (a colleague, human agent, manager or recruiter). "
+                        "Call it as soon as they ask for a person or to be transferred. It returns what to say.",
+         "parameters": {"type": "object", "properties": {
+             "reason": {"type": "string", "description": "who they asked for or why, in a few words"}}}},
+        {"name": "take_message",
+         "description": "Pass the caller's message on to the team (for example when nobody can take a transfer). "
+                        "Let them say the whole message first.",
+         "parameters": {"type": "object", "properties": {
+             "message": {"type": "string", "description": "the message, in their words"},
+             "callback_number": {"type": "string", "description": "a number to call them back on, if they gave one"}},
+             "required": ["message"]}},
         {"name": "lookup_company_info",
          "description": "Search the company's knowledge base (services, prices, hours, address, policies, roles) "
                         "for the caller's question. Returns the passage found, or nothing.",
@@ -315,7 +342,11 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
              on_outcome: Optional[Callable[[str, str, dict], None]] = None,
              lookup: Optional[Callable[[str], str]] = None,
              deadline: Optional[float] = None, should_stop: Callable[[], bool] = lambda: False,
-             link: Optional[Link] = None, on_meeting: Optional[Callable[[str, str], None]] = None) -> str:
+             link: Optional[Link] = None, on_meeting: Optional[Callable[[str, str], None]] = None,
+             on_referral: Optional[Callable[[str, str, str], str]] = None,
+             on_transfer: Optional[Callable[[str], str]] = None,
+             wants_transfer: Optional[Callable[[str], bool]] = None,
+             on_message: Optional[Callable[[str, str], None]] = None) -> str:
     """Hold the call's conversation on the Deepgram Voice Agent.
 
     session: the sip_dialer call session (its line, clock and audit).
@@ -325,6 +356,12 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
       sentence (call_intents); a decision ends the call after the agent's reply.
     on_outcome(outcome, heard, details): record what was decided.
     lookup(question) -> str: the knowledge base search.
+    on_transfer(reason) -> "" when the caller is put through (the call loop
+      stops once the agent has told them to hold; session.caller_transfer is
+      set), else why nobody can take it (the agent offers a callback or a message).
+    wants_transfer(text) -> bool: they asked for a person (a backup for when
+      the LLM doesn't call transfer_call).
+    on_message(message, number): a message for the team.
     Returns "done", "unavailable" (nothing said: use the Standard way) or
     "dropped" (the connection broke mid-call)."""
     audit = session.audit
@@ -345,16 +382,35 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
     st = {"end_at": None, "audio_done_at": 0.0, "agent_started_at": 0.0, "last_activity": time.time(),
           "idle_prompted": False,
           # The opening plays to the end: a "hello?" as they pick up must not cut it off.
-          "protect": bool(greeting), "greeting_done": False}
+          "protect": bool(greeting), "greeting_done": False,
+          "transfer": False, "want_transfer_at": None, "stop_now": False}
 
     def decided(outcome: str, heard: str, details: dict) -> None:
         if outcome_box["outcome"] is None or outcome_box["outcome"] in ("completed", "end_call"):
             outcome_box["outcome"] = outcome
             if on_outcome:
                 on_outcome(outcome, heard, details)
+        if outcome == "voicemail":
+            st["stop_now"] = True       # the session leaves the voicemail message itself
         if st["end_at"] is None:
             st["end_at"] = time.time()
             session.ending = True
+
+    def transfer(reason: str) -> str:
+        """Put them through (see on_transfer): "" or why not."""
+        if st["transfer"]:
+            return ""
+        st["want_transfer_at"] = None
+        why = on_transfer(reason) if on_transfer else "live-agent transfer isn't set up for this call"
+        if why:
+            audit.event("transfer_not_possible", reason=why)
+            return why
+        st["transfer"] = True
+        session.caller_transfer = True
+        if st["end_at"] is None:
+            st["end_at"] = time.time()
+            session.ending = True
+        return ""
 
     def on_function(fn: dict) -> None:
         name = fn.get("name")
@@ -378,6 +434,32 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
             except Exception as e:
                 logger.warning(f"Meeting request not recorded: {e}")
                 content = "It could not be recorded: give them the company's contact details instead."
+        elif name == "save_referral":
+            try:
+                content = on_referral(str(args.get("name") or ""), str(args.get("phone") or ""),
+                                      last_user["text"]) if on_referral else "Referrals are not taken on this call."
+            except Exception as e:
+                logger.warning(f"Referral not recorded: {e}")
+                content = "It could not be saved: ask them to call the office instead."
+        elif name == "transfer_call":
+            why = transfer(str(args.get("reason") or last_user["text"]))
+            content = ("Say exactly: \"Of course, let me put you through to one of my colleagues now. Please hold "
+                       "the line.\" Then say nothing more." if not why else
+                       f"Nobody can take the call right now ({why}). Apologise, then offer: a colleague calls them "
+                       "back (ask when suits them, then call end_call with outcome callback and callback_when), or "
+                       "they leave a message (let them say it, then call take_message).")
+        elif name == "take_message":
+            msg = str(args.get("message") or "").strip()
+            try:
+                if on_message and msg:
+                    on_message(msg, str(args.get("callback_number") or ""))
+                    content = ("Passed on. Tell them a colleague will get back to them, ask if there's anything else, "
+                               "and if not, call end_call with outcome completed.")
+                else:
+                    content = "Nothing to pass on: ask them what their message is."
+            except Exception as e:
+                logger.warning(f"Message not recorded: {e}")
+                content = "It could not be saved: give them the company's contact details instead."
         elif name == "lookup_company_info":
             found = ""
             try:
@@ -416,6 +498,8 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
                 hit = decide(heard) if decide else None
                 if hit:
                     decided(hit[0], heard, {"said": hit[1], "by": "guardrails"})
+                elif wants_transfer and not st["transfer"] and wants_transfer(heard):
+                    st["want_transfer_at"] = time.time()   # if the LLM doesn't, we put them through
             save()
         elif kind == "UserStartedSpeaking":
             st["last_activity"] = time.time()
@@ -482,6 +566,20 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
                     result = "dropped"
                     logger.warning(f"Call {session.call_id[:8]}: the Deepgram Voice Agent connection closed mid-call")
                 break
+            if st["stop_now"]:
+                break                   # voicemail: the session takes over the line
+            wanted = st["want_transfer_at"]
+            if wanted and not st["transfer"] and st["end_at"] is None and not pending and now > line_end \
+                    and st["audio_done_at"] >= st["agent_started_at"] and now - wanted > TRANSFER_BACKUP_WAIT:
+                # They asked for a person and the LLM didn't put them through.
+                why = transfer("asked for a person")
+                link.send_json({"type": "InjectAgentMessage", "message":
+                                "Of course, let me put you through to one of my colleagues now. Please hold the line."
+                                if not why else
+                                "I'm sorry, none of my colleagues can take the call right now. Would you like one of "
+                                "them to call you back, or would you like to leave a message?"})
+                st["last_activity"] = now
+                continue
             if st["end_at"] is not None:
                 # Hang up once the goodbye has played (or it never comes).
                 agent_quiet = st["audio_done_at"] >= st["agent_started_at"]

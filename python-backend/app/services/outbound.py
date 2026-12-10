@@ -34,6 +34,7 @@ from app.services import company_facts
 from app.services import call_intents, dnc, follow_ups, language_settings
 from app.services import chat_language
 from app.services import role_categories
+from app.services import outbound_agents
 
 _lock = asyncio.Lock()
 
@@ -171,6 +172,10 @@ def get_call(call_id: str) -> Optional[dict]:
 
 
 async def update_call(call_id: str, **changes) -> Optional[dict]:
+    if "transcript" in changes:
+        changes["transcript"] = call_rules.redact_transcript(changes["transcript"])
+    if changes.get("outcome_said"):
+        changes["outcome_said"] = call_rules.redact(changes["outcome_said"])
     async with _lock:
         calls = _load()
         for c in calls:
@@ -201,6 +206,11 @@ async def add_records(records: list, source: str) -> dict:
             phone = telephony.normalize_phone(rec.get("phone", ""), settings["default_country_code"])
             if not phone or not rec.get("job_title"):
                 rejected.append({"row": i, "reason": "missing or invalid phone" if not phone else "missing job_title",
+                                 "name": f"{rec.get('first_name', '')} {rec.get('last_name', '')}".strip()})
+                continue
+            never = call_rules.refused(phone, settings)
+            if never:
+                rejected.append({"row": i, "reason": never,
                                  "name": f"{rec.get('first_name', '')} {rec.get('last_name', '')}".strip()})
                 continue
             if dnc.contains(phone):
@@ -402,8 +412,8 @@ async def _fill_missing_ids(items: list, cc: str) -> int:
 
 async def pull_from_crm() -> dict:
     """Fetch applicants from the CRM API and queue a call for each one not
-    already on Job Calls (matched by applicant + job id, or phone + job
-    title). Applicants removed from Job Calls are queued again."""
+    already on Outbound Job Calls (matched by applicant + job id, or phone + job
+    title). Applicants removed from Outbound Job Calls are queued again."""
     settings = telephony.load_settings()
     url = (settings.get("crm_api_url") or "").strip()
     if not url:
@@ -424,7 +434,7 @@ async def pull_from_crm() -> dict:
             store.put_doc("crm_import", st)
             raise
 
-        # Skip applicants already on Job Calls (any status, so a finished
+        # Skip applicants already on Outbound Job Calls (any status, so a finished
         # call is not queued again). Removed ones are fetched again.
         cc = settings.get("default_country_code") or ""
         seen = {_crm_ident(c["applicant"], c["job"], c["applicant"].get("phone", "")) for c in _load()}
@@ -456,7 +466,7 @@ async def pull_from_crm() -> dict:
         st.pop("imported", None)            # the old "ever imported" memory is no longer used
         st["last"] = summary
         store.put_doc("crm_import", st)
-    logger.info(f"CRM pull: {len(items)} fetched, {result['added']} queued, {summary['already_imported']} already on Job Calls, "
+    logger.info(f"CRM pull: {len(items)} fetched, {result['added']} queued, {summary['already_imported']} already on Outbound Job Calls, "
                 f"{called} already called, "
                 f"{len(result['rejected'])} rejected")
     return summary
@@ -560,9 +570,11 @@ async def delete_calls(call_ids: list) -> dict:
     return {"removed": removed, "kept_in_progress": len(live)}
 
 
-async def request_dial(call_ids: Optional[list] = None) -> int:
+async def request_dial(call_ids: Optional[list] = None, agent_id: Optional[str] = None) -> int:
     """Manual "Call" / "Call all queued": the dialer places these calls on
-    its next pass, regardless of call mode and calling hours."""
+    its next pass, regardless of call mode and calling hours. `agent_id`:
+    the outbound agent to make them ("" = the agents take turns; None =
+    leave each call's choice as it is)."""
     n = 0
     async with _lock:
         calls = _load()
@@ -571,6 +583,8 @@ async def request_dial(call_ids: Optional[list] = None) -> int:
                 c["status"] = "queued"
                 c["dial_requested"] = True
                 c["next_attempt_at"] = None
+                if agent_id is not None:
+                    c["assigned_agent_id"] = agent_id or None
                 n += 1
         _save(calls)
     return n
@@ -600,7 +614,7 @@ def opening_pitch(call: dict, agent_name: str, company: str) -> str:
     if j.get("salary"):
         parts.append(f"The salary is {_clean(j['salary'])}.")
     parts.append("Would you be interested in this position?")
-    return " ".join(parts)
+    return call_rules.with_notices(" ".join(parts))
 
 
 _PATTERNS = [
@@ -710,6 +724,17 @@ def on_topic_words(job: dict, company: str) -> set:
     return words
 
 
+def _phone_digits(text: str) -> str:
+    """The digits of a phone number as people say it: "oh seven seven
+    double oh nine..." -> "07700 9..." (digits only)."""
+    from app.services import spoken_numbers
+    t = (text or "").lower()
+    t = re.sub(r"\b(oh|o)\b", "zero", t)
+    for word, n in (("double", 2), ("triple", 3)):
+        t = re.sub(rf"\b{word}\s+(\w+)", lambda m: " ".join([m.group(1)] * n), t)
+    return re.sub(r"\D", "", spoken_numbers.digits(t) or "")
+
+
 class CallConversation:
     """The agent's side of one outbound job call."""
 
@@ -774,20 +799,60 @@ THE COMPANY:
 {related}
 
 YOUR GOAL: find out whether {name} is interested in this {title} position and answer their questions about it.
-- Interested: say a recruiter will be in touch with the next steps, ask if they have any other questions,
-  then end the call with outcome interested.
-- Not interested, already has a job, or a plain no: thank them politely and end the call (not_interested).
+{self._voice_interested_rule()}
+{self._voice_not_interested_rule()}
 - Busy or asks to be called later: ask when suits them, then end the call (callback, with when).
 - Asks not to be called again: apologise, confirm, end the call (do_not_call).
 - Wrong person or never applied: apologise, end the call (wrong_number).
-- An answering machine or voicemail greeting: say who you are and that you'll try again later, then end (voicemail).
+- An answering machine or voicemail greeting: say nothing and end the call at once (voicemail); the voicemail
+  message is left for you.
+- Asks to speak to a person, a recruiter or a manager: call transfer_call.
 
 RULES:
 - Job facts come ONLY from THE JOB above. Anything not listed: say the recruiter will confirm it.
 - Talk only about this job{" and the roles in " + self.category if self.related_roles else ""}; never offer other kinds of work.
 - If asked, say honestly that you are an AI assistant. Their details are registered with {self.company}.
 - This is a short call: keep every answer to one or two sentences.
-"""
+""" + call_rules.CONDUCT_RULES
+
+    def _voice_interested_rule(self) -> str:
+        ready = self.transfer_ready()
+        self.state["transfer_plan"] = {True: "transfer", False: "callback"}.get(ready)
+        if ready:
+            return ("- Interested: say you will put them through to a colleague now for the next steps and ask them "
+                    "to hold the line, then end the call with outcome interested (the call is transferred: don't "
+                    "say goodbye).")
+        if ready is False:
+            return ("- Interested: say your colleagues are all on other calls right now and ask if they would like one "
+                    "of them to call back, and when suits them. Then ask if they have any other questions, and end "
+                    "the call with outcome interested and callback_when: the time they gave, \"office hours\" if "
+                    "they want a callback but gave no time, or \"no\" if they don't want one.")
+        return ("- Interested: say a recruiter will be in touch with the next steps, ask if they have any other "
+                "questions, then end the call with outcome interested.")
+
+    def _voice_not_interested_rule(self) -> str:
+        offer = outbound_agents.referral_offer()
+        if not offer:
+            return "- Not interested, already has a job, or a plain no: thank them politely and end the call (not_interested)."
+        return ("- Not interested, already has a job, or a plain no: thank them, then offer the referral reward ONCE, "
+                f"in these words: \"{outbound_agents.referral_message(offer, self.company)}\" "
+                "If yes, they know someone: ask the person's name, then their phone number, "
+                "read the number back, call save_referral, thank them and say the team will contact them about the "
+                "reward, then end the call (not_interested). If no: thank them and end the call (not_interested). "
+                "Never make the offer twice.")
+
+    def record_referral(self, name: str, phone: str, said: str = "") -> str:
+        """The Voice Agent's save_referral: kept on the call; added to the
+        Referrals list (and queued) when the call is finished."""
+        from app.services import spoken_numbers, telephony
+        cc = telephony.load_settings().get("default_country_code") or "+44"
+        raw = _phone_digits(phone)
+        number = telephony.normalize_phone(raw, cc) if len(raw) >= 10 else None
+        if not number:
+            return "That isn't a full phone number: ask for it again, digit by digit."
+        self.state["referral"] = "done"
+        self.state["referral_details"] = {"name": (name or "").strip()[:120], "phone": number, "said": said}
+        return "Saved. Thank them and tell them the team will contact them about the reward."
 
     def _record_meeting(self, when: str, said: str) -> None:
         """A meeting request on a job call: on the Follow-ups page for the team."""
@@ -949,6 +1014,10 @@ RULES:
         st["turns"] = st.get("turns", 0) + 1
         follow = "Is there anything else you'd like to know?" if self.call.get("outcome") == "interested" \
             else "Would you be interested in this position?"
+        if st.get("referral") in ("offer", "name", "phone"):
+            return self._referral(text)
+        if st.get("callback_offer") == "ask":
+            return self._callback_offer(text, follow)
 
         if not text:
             st["silence"] = st.get("silence", 0) + 1
@@ -999,6 +1068,9 @@ RULES:
             return self._finish(" ".join(dict.fromkeys(answers[:2])) + " " + follow, follow, "question")
         if "interested" in intents and self.call.get("outcome") != "interested" and not question:
             self.call["outcome"] = "interested"
+            live = self._live_transfer()
+            if live:
+                return live
             said = ("Wonderful. I've noted that you're interested. A recruiter from our team will contact you "
                     "shortly to arrange the next steps. Is there anything you'd like to know about the role?")
             return self._finish(said, follow, "decision")
@@ -1057,9 +1129,7 @@ RULES:
                     "do-not-call list, so you won't be contacted again. Goodbye."), True, "decision"
         if decision == "voicemail":
             self.call["outcome"] = "voicemail"
-            title = _clean(self.job.get("job_title")) or "job"
-            return (f"Hello{' ' + name if name else ''}, this is {self.agent_name} from {self.company}, calling about a "
-                    f"{title} position that matches your experience. We'll try you again later. Goodbye."), True, "decision"
+            return self.voicemail_line() or "Goodbye.", True, "decision"
         if decision == "wrong_number":
             self.call["outcome"] = "wrong_number"
             return ("I'm so sorry about that, I must have the wrong details. I'll update our records so you're not "
@@ -1086,6 +1156,11 @@ RULES:
                                             r"changed my mind|don'?t want|retired)\b", call_intents.normalize(text)):
                 return bye, True, "response"
             self.call["outcome"] = "not_interested"
+            offer = outbound_agents.referral_offer()
+            if offer and not st.get("referral"):
+                st["referral"] = "offer"
+                return ("No problem at all, thank you for letting me know. Before you go, " + self._referral_pitch(offer)),\
+                    False, "decision"
             return ("No problem at all, thank you for letting me know. I've noted that you're not interested in this "
                     "role. Have a great day. Goodbye."), True, "decision"
         if decision == "unsure" and not interested:
@@ -1102,6 +1177,141 @@ RULES:
             return self._finish("Of course. I'll ask our recruiter to send you the full details. " + follow,
                                 follow, "response")
         return None
+
+    # ---- Outbound Agents: live transfer and the referral offer ----
+
+    def _agent(self) -> Optional[dict]:
+        return outbound_agents.find_agent(self.call.get("agent_id") or "") if self.call.get("agent_id") else None
+
+    def transfer_ready(self) -> Optional[bool]:
+        """True: a live-agent extension is free now; False: the agent has
+        extensions but none is free; None: no extensions set up."""
+        agent = self._agent()
+        if not agent or not agent.get("extensions"):
+            return None
+        return bool(outbound_agents.available_extensions(agent))
+
+    def _live_transfer(self) -> Optional[tuple]:
+        """What to say to an interested applicant when the agent has live
+        agents to transfer to: put them through (the SIP session does the
+        transfer once this is said), or, with none free, book a callback."""
+        ready = self.transfer_ready()
+        if ready is None:
+            return None
+        if ready:
+            self.call["transfer"] = {"status": "requested"}
+            return ("Wonderful, I've noted that you're interested. I'm going to put you through to one of my "
+                    "colleagues now, who can take you through the next steps. Please hold the line."), True, "decision"
+        # Every live agent is busy, full or closed: offer a callback.
+        self.state["callback_offer"] = "ask"
+        return ("Wonderful, I've noted that you're interested. " + outbound_agents.CALLBACK_OFFER), False, "decision"
+
+    _BUSY_WHY = "no live agent was free (all busy, full or outside office hours)"
+
+    def _callback_offer(self, text: str, follow: str) -> tuple:
+        """Their answer to "would you like a colleague to call you back?"."""
+        st = self.state
+        answer, when = outbound_agents.callback_reply(text)
+        if answer == "unclear" and text and not st.get("callback_retry"):
+            st["callback_retry"] = 1
+            return ("Sorry, would you like a colleague to call you back? Just say yes or no, or a time that suits "
+                    "you."), False, "decision"
+        st["callback_offer"] = "done"
+        if answer == "no":
+            self.book_transfer_callback(self._BUSY_WHY, declined=True, said=text)
+            return self._finish("No problem at all. " + follow, follow, "decision")
+        self.book_transfer_callback(self._BUSY_WHY, when=when, said=text)
+        return self._finish(outbound_agents.callback_confirm(when) + " " + follow, follow, "decision")
+
+    def voicemail_line(self) -> str:
+        """The message left on an answering machine (Settings > Agent > Voicemail)."""
+        a = self.call.get("applicant") or {}
+        return outbound_agents.voicemail_message(a.get("first_name") or "", self.agent_name, self.company,
+                                                 _clean(self.job.get("job_title") or ""))
+
+    def book_transfer_callback(self, why: str, when: str = "", declined: bool = False, said: str = "",
+                               note: str = "") -> None:
+        """An interested applicant who couldn't be transferred: a callback
+        on the Follow-ups page for the team, at the time they asked for
+        (office hours when they gave none). `declined`: they didn't want a
+        callback; noted on the call only."""
+        a = self.call.get("applicant") or {}
+        if declined:
+            self.call["transfer"] = {"status": "callback_declined", "reason": why, "at": _now()}
+            return
+        when = (when or "").strip()
+        if when.lower() in ("office hours", "any time", "anytime"):
+            when = ""
+        self.call["transfer"] = {"status": "callback", "reason": why, "when": when or "office hours", "at": _now()}
+        try:
+            follow_ups.add("callback", "job call", phone=a.get("phone", ""), email=a.get("email", "") or "",
+                           name=" ".join(x for x in (a.get("first_name"), a.get("last_name")) if x),
+                           when=when or "office hours", said=said, ref=self.call.get("id", ""),
+                           job=_clean(self.job.get("job_title") or ""),
+                           note=(f"{note}. " if note else "") + f"Call back: {why}. Agent: {self.agent_name}.")
+        except Exception as e:
+            logger.warning(f"Transfer callback not recorded: {e}")
+
+    def _referral_pitch(self, offer: dict) -> str:
+        return outbound_agents.referral_message(offer, self.company)
+
+    _YES = re.compile(r"\b(yes|yeah|yep|yup|sure|ok(ay)?|i do|i might|maybe|possibly|actually|my (friend|brother|"
+                      r"sister|cousin|wife|husband|partner|son|daughter|colleague|mate|neighbou?r)|someone|somebody)\b")
+    _NO = re.compile(r"\b(no|nope|nah|not really|no ?one|nobody|don'?t (know|think)|can'?t think|not at the moment|"
+                     r"none)\b")
+
+    def _referral(self, text: str) -> tuple:
+        """The referral offer, one turn at a time: offer -> name -> phone."""
+        from app.services import spoken_numbers, telephony
+        st = self.state
+        name = self.call["applicant"].get("first_name") or ""
+        bye = f"Thank you for your time, {name}. Goodbye.".replace(" ,", ",")
+        decision = call_intents.detect(text, allow_voicemail=False) if text else None
+        if decision in ("do_not_call", "abusive", "wrong_number"):
+            st["referral"] = "declined"
+            return self._decision(text, "")
+        if not text:
+            st["referral_quiet"] = st.get("referral_quiet", 0) + 1
+            if st["referral_quiet"] >= 2:
+                st["referral"] = "declined"
+                return "No problem. If you think of anyone, just give us a call. " + bye, True, "referral"
+            return "Sorry, I didn't catch that. Do you know anyone who might be interested?", False, "referral"
+        low = call_intents.normalize(text)
+        step = st["referral"]
+        if step == "offer":
+            if decision in ("end_call", "not_interested", "callback") or (self._NO.search(low) and not self._YES.search(low)):
+                st["referral"] = "declined"
+                return "No problem at all. If you think of anyone, just give us a call. " + bye, True, "referral"
+            if self._YES.search(low) or len(_words(text)) > 2:
+                st["referral"] = "name"
+                return "That's great, thank you. What's their name?", False, "referral"
+            return "Sorry, do you know anyone who might be interested? Just say yes or no.", False, "referral"
+        if step == "name":
+            who = re.sub(r"^\W*((so|well|um+|uh+|yes|yeah|ok(ay)?)\W+)*(((his|her|their|the) name is|(he|she)'?s called|"
+                         r"(he|she|they) (is|are) called|it'?s|it is|called|name'?s)\s+)?", "", text.strip(), flags=re.I)
+            who = re.sub(r"[^A-Za-z' \-]", " ", who).strip()
+            who = " ".join(w.capitalize() for w in who.split()[:4])
+            if not who:
+                return "Sorry, what's their name?", False, "referral"
+            st["referral_name"] = who
+            st["referral"] = "phone"
+            return f"Thanks. And what's {who.split()[0]}'s phone number?", False, "referral"
+        # step == "phone"
+        cc = telephony.load_settings().get("default_country_code") or "+44"
+        raw = _phone_digits(text)
+        phone = telephony.normalize_phone(raw, cc) if len(raw) >= 10 else None
+        if not phone:
+            st["referral_retry"] = st.get("referral_retry", 0) + 1
+            if st["referral_retry"] > 2:
+                st["referral"] = "declined"
+                return ("I'm sorry, I couldn't get the number. If you'd like to refer them, please give us a call. "
+                        + bye), True, "referral"
+            return "Sorry, I didn't get the whole number. Could you say it again, one digit at a time?", False, "referral"
+        st["referral"] = "done"
+        st["referral_details"] = {"name": st.get("referral_name", ""), "phone": phone, "said": text}
+        spoken = " ".join(raw)
+        return (f"Thank you. I've noted {st.get('referral_name') or 'them'} on {spoken}. Our team will be in touch "
+                f"with them, and we'll contact you about your referral reward. " + bye), True, "referral"
 
     def _finish(self, said: str, follow: str, kind: str) -> tuple:
         # The same answer twice in a row means we probably misheard the
@@ -1133,16 +1343,30 @@ async def dial(call_id: str) -> dict:
         # Not a call: nothing to report (the CRM already blocks do_not_call numbers).
         return await update_call(call_id, status="dnc", outcome="do_not_call", dial_requested=False,
                                  result_sent=None)
+    never = call_rules.refused(call["applicant"]["phone"], settings)
+    if never:                   # emergency / premium-rate: never dialled
+        logger.warning(f"Outbound call {call_id}: {never}")
+        return await update_call(call_id, status="failed", outcome="blocked_number", error=never,
+                                 dial_requested=False, next_attempt_at=None, result_sent=None)
     blocked = call_rules.check(call["applicant"]["phone"])
     if blocked:                 # Call Rules: wait (hang-up, not interested, daily limit)
         until, why = blocked
         logger.info(f"Outbound call {call_id}: {why}")
         return await update_call(call_id, status="queued", next_attempt_at=until.isoformat(), held_reason=why)
+    # Outbound Agents: the next agent that may call now (in turn, within its
+    # hours and daily limit). None set up: the Agent Setup name, as before.
+    agent, why = await asyncio.to_thread(outbound_agents.pick_agent, call.get("assigned_agent_id") or "")
+    if why:
+        logger.info(f"Outbound call {call_id}: {why}")
+        return await update_call(call_id, status="queued", held_reason=why,
+                                 next_attempt_at=(datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat())
     call_rules.note_call(call["applicant"]["phone"])
     call_rules.note_contacted(call_rules.contact_keys(call["applicant"], call["job"], call["applicant"]["phone"]),
                               call["applicant"]["phone"])
     await update_call(call_id, status="dialing", attempts=call["attempts"] + 1, dial_requested=False, error=None,
-                      last_attempt_at=_now(), scheduled_callback=False, held_reason=None)
+                      last_attempt_at=_now(), scheduled_callback=False, held_reason=None,
+                      agent_id=agent["id"] if agent else None, agent_name=agent["name"] if agent else None,
+                      transfer=None)
     try:
         provider_id = await telephony.place_call(settings, call["applicant"]["phone"], call_id)
         return await update_call(call_id, provider_call_id=provider_id)
@@ -1153,6 +1377,16 @@ async def dial(call_id: str) -> dict:
         return get_call(call_id)
 
 
+def active_job_calls() -> int:
+    return sum(1 for c in _load() if c["status"] in ("dialing", "ringing", "in_progress"))
+
+
+def dial_pad_calls() -> int:
+    """Dial-pad and follow-up calls going on now (they use the same lines)."""
+    from app.services import inbound
+    return sum(1 for s in list(inbound._live.values()) if getattr(s, "DIRECTION", "") == "outbound")
+
+
 async def dialer_pass() -> None:
     """Place the calls that are due: manual requests always; queued calls
     automatically when call mode is "auto" and it is within calling hours."""
@@ -1161,7 +1395,7 @@ async def dialer_pass() -> None:
         return
     await recover_orphaned_calls()      # a call cut off by a restart must not block the queue
     calls = _load()
-    active = sum(1 for c in calls if c["status"] in ("dialing", "ringing", "in_progress"))
+    active = sum(1 for c in calls if c["status"] in ("dialing", "ringing", "in_progress")) + dial_pad_calls()
     room = max(0, int(settings.get("max_concurrent_calls") or 1) - active)
     if room == 0:
         return
@@ -1250,7 +1484,7 @@ async def finish_call(call_id: str, status: str) -> None:
                 said=said, ref=call_id, job=_clean(call.get("job", {}).get("job_title") or ""),
                 due_at=call_rules.callback_at(call.get("callback_when") or "") if queued else None,
                 status="scheduled" if queued else "open",
-                note="Re-queued on the Job Calls page." if queued else
+                note="Re-queued on the Outbound Job Calls page." if queued else
                      "Not re-queued: Call Rules' callback limit reached or callbacks are off. Call by hand.")
         except Exception as e:
             logger.warning(f"Outbound call {call_id}: follow-up not recorded: {e}")
@@ -1258,10 +1492,41 @@ async def finish_call(call_id: str, status: str) -> None:
         changes["outcome"] = "no_response" if not call.get("transcript") else "unknown"
     call = await update_call(call_id, **changes)
     if call:
+        await _record_referral(call)
+    if call:
         # Every attempt is reported, including ones queued for a retry or a
         # callback: the CRM gets what happened on this call (the attempt's
         # status), plus whether we will call again.
         await send_result(call, attempt_status)
+
+
+async def _record_referral(call: dict) -> None:
+    """A person the applicant referred on this call: on the Referrals list
+    and, when the offer says so, queued as a new call about the same job
+    (Do Not Call and Call Rules apply as to any contact)."""
+    details = (call.get("state") or {}).get("referral_details")
+    if not details or call.get("referral_id"):
+        return
+    try:
+        item = await asyncio.to_thread(outbound_agents.add_referral, call, details.get("name", ""),
+                                       details.get("phone", ""), details.get("said", ""))
+        await update_call(call["id"], referral_id=item["id"])
+        if not outbound_agents.get()["referral"].get("queue_calls"):
+            return
+        first, _, last = (details.get("name") or "").partition(" ")
+        rec = {**{k: v for k, v in (call.get("job") or {}).items()}, "first_name": first, "last_name": last,
+               "phone": details.get("phone", ""),
+               "notes": f"Referred by {item['referred_by'] or item['referred_by_phone']}"}
+        res = await add_records([rec], "referral")
+        if res["ids"]:
+            await update_call(res["ids"][0], referred_by_call=call["id"], referral_id=item["id"])
+            await asyncio.to_thread(outbound_agents.update_referral, item["id"], status="queued",
+                                    queued_call_id=res["ids"][0])
+        else:
+            why = "; ".join(x.get("reason", "") for x in res["rejected"] + res["skipped"]) or "not queued"
+            await asyncio.to_thread(outbound_agents.update_referral, item["id"], note=f"Not queued: {why}")
+    except Exception as e:
+        logger.warning(f"Outbound call {call.get('id')}: referral not recorded: {e}")
 
 
 async def _mark_do_not_call(call: dict) -> None:
@@ -1288,7 +1553,7 @@ async def _mark_do_not_call(call: dict) -> None:
 
 _NOTE_LABEL = {"question": "Asked", "unanswered": "Asked (for the recruiter to answer)",
                "off_topic": "Off-topic (declined)", "decision": "Decision", "response": "Said", "silence": "Said",
-               "unclear": "Unclear on the line (asked to repeat)"}
+               "unclear": "Unclear on the line (asked to repeat)", "referral": "Referral offer"}
 
 
 def notes_summary(call: dict) -> str:

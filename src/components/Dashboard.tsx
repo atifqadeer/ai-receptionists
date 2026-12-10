@@ -182,7 +182,7 @@ export default function Dashboard() {
       <SystemStatus />
 
       {/* Period */}
-      <div className="flex items-center gap-3 flex-wrap">
+      <div data-tour="dash-period" className="flex items-center gap-3 flex-wrap">
         <div className="flex gap-1 bg-gray-900 border border-gray-800 rounded-lg p-1">
           {RANGES.map((r) => (
             <button key={r.id} onClick={() => setRange(r.id)}
@@ -206,7 +206,7 @@ export default function Dashboard() {
 
       {data && c && (<>
         {/* Stats Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div data-tour="dash-stats" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           {cards.map((s) => (
             <div key={s.label} className="bg-gray-900 rounded-xl border border-gray-800 p-5 hover:border-gray-700 transition-all">
               <div className="flex items-center justify-between mb-3 gap-2">
@@ -224,7 +224,7 @@ export default function Dashboard() {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Activity over time */}
-          <div className="lg:col-span-2 bg-gray-900 rounded-xl border border-gray-800 p-5">
+          <div data-tour="dash-activity" className="lg:col-span-2 bg-gray-900 rounded-xl border border-gray-800 p-5">
             <h3 className="font-semibold text-white mb-1">Activity</h3>
             <p className="text-xs text-gray-500 mb-4">
               {range === 'today' ? 'By hour, today' : range === 'all' ? 'By week, last 12 weeks' : `By day, last ${range === '7d' ? 7 : 30} days`}
@@ -233,7 +233,7 @@ export default function Dashboard() {
           </div>
 
           {/* Right now */}
-          <div className="bg-gray-900 rounded-xl border border-gray-800 p-5">
+          <div data-tour="dash-now" className="bg-gray-900 rounded-xl border border-gray-800 p-5">
             <h3 className="font-semibold text-white mb-4">Right now</h3>
             <div className="space-y-3">
               {[
@@ -262,7 +262,7 @@ export default function Dashboard() {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Recent activity */}
-          <div className="lg:col-span-2 bg-gray-900 rounded-xl border border-gray-800 p-5">
+          <div data-tour="dash-recent" className="lg:col-span-2 bg-gray-900 rounded-xl border border-gray-800 p-5">
             <h3 className="font-semibold text-white mb-4">Recent activity</h3>
             {data.recent.length === 0 ? <p className="text-sm text-gray-500">No calls or chats yet.</p> : (
               <div className="space-y-2">
@@ -319,7 +319,7 @@ export default function Dashboard() {
       </>)}
 
       {/* Diagnostic Tool */}
-      <div className="bg-gray-900 rounded-xl border border-gray-800 p-5">
+      <div data-tour="dash-diagnostic" className="bg-gray-900 rounded-xl border border-gray-800 p-5">
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-semibold text-white flex items-center gap-2">
             <i className="fa-solid fa-wrench text-violet-400"></i>

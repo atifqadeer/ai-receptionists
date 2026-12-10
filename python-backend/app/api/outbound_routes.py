@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from loguru import logger
 
 from app.services import call_rules
-from app.services import dnc, inbound, not_interested, outbound, spoken_numbers, telephony
+from app.services import dnc, inbound, not_interested, outbound, outbound_agents, spoken_numbers, telephony
 from app.services.knowledge import KnowledgeBase
 
 telephony_router = APIRouter()
@@ -85,7 +85,7 @@ async def delete_inbound_call(call_id: str):
     return {"ok": True}
 
 
-# ---- dial pad (Make a Call): the agent phones a number over the SIP Account ----
+# ---- dial pad (Make Outbound Call): the agent phones a number over the SIP Account ----
 
 @telephony_router.get("/dialed")
 async def dialed_calls():
@@ -105,10 +105,27 @@ async def dial_number(request: Request, data: dict):
         raise HTTPException(status_code=400, detail="Enter a phone number or extension to call.")
     try:
         call_id = inbound.dial(number, str(data.get("name") or "")[:80], request.app.state.ai_agent,
-                               asyncio.get_running_loop(), opening=str(data.get("opening") or "")[:600])
+                               asyncio.get_running_loop(), opening=str(data.get("opening") or "")[:600],
+                               agent_id=str(data.get("agent_id") or ""))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"id": call_id}
+
+
+@telephony_router.post("/dialed/{call_id}/transfer")
+async def transfer_dialed(call_id: str, data: Optional[dict] = None):
+    """Put a live dial-pad call through to a live agent. Body: {"ext_id":
+    an Outbound Agent's extension} or {"target": "205" / a number} or {}
+    (the next free extension of the agent making the call). Busy or no
+    answer moves on to that agent's other extensions; all busy: the AI
+    agent offers a callback."""
+    try:
+        to = inbound.transfer(call_id, data or {})
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"ok": True, "to": to}
 
 
 @telephony_router.post("/dialed/{call_id}/hangup")
@@ -255,27 +272,43 @@ async def csv_template():
 
 
 @outbound_router.post("/calls/{call_id}/dial")
-async def dial_now(call_id: str):
+async def dial_now(call_id: str, data: Optional[dict] = None):
+    """Call now. Body (optional): {"agent_id": "..."} the Outbound Agent to
+    make the call ("" = the agents take turns)."""
     call = outbound.get_call(call_id)
     if not call:
         raise HTTPException(status_code=404, detail="Call not found")
+    never = call_rules.refused(call["applicant"]["phone"])
+    if never:
+        raise HTTPException(status_code=409, detail=never)
     blocked = call_rules.check(call["applicant"]["phone"])
     if blocked:
         raise HTTPException(status_code=409, detail=blocked[1])
     s = telephony.load_settings()
     if not telephony.is_configured(s):
         raise HTTPException(status_code=400, detail="VoIP is not set up: missing " + ", ".join(telephony.missing_settings(s)))
-    await outbound.request_dial([call_id])
+    agent_id = _chosen_agent(data)
+    await outbound.request_dial([call_id], agent_id)
     await outbound.dialer_pass()
     return outbound.get_call(call_id)
 
 
+def _chosen_agent(data: Optional[dict]) -> Optional[str]:
+    """The agent_id in a Call / Call all request (None: not given), checked."""
+    if not data or "agent_id" not in data:
+        return None
+    agent_id = str(data.get("agent_id") or "")
+    if agent_id and not outbound_agents.find_agent(agent_id):
+        raise HTTPException(status_code=400, detail="That outbound agent no longer exists. Reload the page.")
+    return agent_id
+
+
 @outbound_router.post("/dial-all")
-async def dial_all():
+async def dial_all(data: Optional[dict] = None):
     s = telephony.load_settings()
     if not telephony.is_configured(s):
         raise HTTPException(status_code=400, detail="VoIP is not set up: missing " + ", ".join(telephony.missing_settings(s)))
-    n = await outbound.request_dial(None)
+    n = await outbound.request_dial(None, _chosen_agent(data))
     await outbound.dialer_pass()
     return {"requested": n}
 
@@ -311,7 +344,8 @@ def make_conversation(agent, call: dict) -> outbound.CallConversation:
     cfg = agent.get_config()
     sources = agent._knowledge_sources()
     kb = KnowledgeBase(sources, cfg.company_name) if sources else None
-    return outbound.CallConversation(call, cfg.agent_name, cfg.company_name, kb,
+    # Outbound Agents: the name of the agent the dialer chose for this call.
+    return outbound.CallConversation(call, call.get("agent_name") or cfg.agent_name, cfg.company_name, kb,
                                      profile=dict(cfg.knowledge_base or {}), think=agent.think)
 
 

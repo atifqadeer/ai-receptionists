@@ -69,7 +69,7 @@ def _save(calls: list) -> None:
 
 def list_calls(direction: str = "inbound") -> list:
     """Newest first. direction: "inbound" (answered on the extension) or
-    "outbound" (dialled from the Make a Call dial pad)."""
+    "outbound" (dialled from the Make Outbound Call dial pad)."""
     with _store_lock:
         return [c for c in reversed(_load()) if c.get("direction", "inbound") == direction]
 
@@ -158,6 +158,10 @@ def _add_call(record: dict) -> None:
 
 
 def _update_call(call_id: str, **changes) -> None:
+    if "transcript" in changes:          # Call Rules: card / ID numbers are not kept
+        changes["transcript"] = call_rules.redact_transcript(changes["transcript"])
+    if changes.get("outcome_said"):
+        changes["outcome_said"] = call_rules.redact(changes["outcome_said"])
     with _store_lock:
         calls = _load()
         for c in calls:
@@ -379,9 +383,156 @@ class InboundCallSession(SipCallSession):
         self.inbound = telephony.inbound_settings(settings)
         self.conv_id = f"{'dialed' if self.DIRECTION == 'outbound' else 'inbound'}-{self.call_id[:12]}"
         self.meeting_state = {}       # a meeting request waiting for its day and time
+        if call is not None:
+            # Inbound: the default agent (Settings > Agent > Agents Setup) answers,
+            # and its live-agent extensions take transfers.
+            try:
+                from app.services import outbound_agents
+                self.out_agent = outbound_agents.default_agent()
+            except Exception as e:
+                logger.warning(f"Inbound call: default agent not loaded ({e}); no live-agent transfer")
 
     def _greeting(self, cfg) -> str:
         return (self.inbound.get("greeting") or cfg.greeting or "Hello, how can I help you?").strip()
+
+    out_agent: dict = None          # the dial pad's chosen Outbound Agent (name, live-agent extensions)
+
+    def _system_prompt(self) -> str:
+        prompt = self.agent._build_system_prompt()
+        if self.out_agent:
+            prompt += (f"\n\nON THIS CALL your name is {self.out_agent['name']}: introduce yourself and answer "
+                       f"as {self.out_agent['name']}.")
+            if self.out_agent.get("extensions"):
+                prompt += (" If they ask to speak to a person, a live agent or to be transferred, call transfer_call "
+                           "(or, without it, say you will put them through to a colleague): the call is then "
+                           "transferred for you. Never say you can't transfer them.")
+            else:
+                prompt += (" Nobody is set up to take transfers: if they ask for a person, apologise and offer a "
+                           "call back at a time that suits them, or to take a message for the team.")
+            if self._transfer_on_interest():
+                prompt += (" If they say they are interested or looking for work, say you will put them through to "
+                           "a colleague for the next steps and ask them to hold the line, then call end_call with "
+                           "outcome interested (the call is transferred for you: don't say goodbye).")
+        return prompt
+
+    def _transfer_on_interest(self) -> bool:
+        """Make Outbound Call: put interested people through to the agent's live agents."""
+        a = self.out_agent or {}
+        return self.DIRECTION == "outbound" and bool(a.get("extensions")) and a.get("transfer_on_interest", True)
+
+    _INTERESTED = re.compile(
+        r"\b((i'?m|i am|we'?re|we are) (very |really |definitely |actually |still )?(interested|looking)|"
+        r"sounds (good|great|interesting)|i'?d (like|love) (to|that)|go ahead|sign me up|tell me more|"
+        r"yes,? (please|i am|i'm|definitely)|i want (to apply|the job|it))\b", re.I)
+    _YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|definitely|absolutely|of course|i am|i do|certainly)\b", re.I)
+
+    def _is_interested(self, heard: str, turn_no: int, greeting: str) -> bool:
+        """They said they're interested: plainly at any point, or a plain
+        yes to an opening that asked whether they're looking / interested."""
+        t = heard.strip()
+        if re.search(r"\bnot (really |at all |even )?(interested|looking)\b", t, re.I) or "?" in t:
+            return False
+        if self._INTERESTED.search(t):
+            return True
+        return turn_no == 1 and bool(self._YES.search(t)) and bool(re.search(r"\b(interested|looking)\b", greeting, re.I))
+
+    def _wants_person(self, heard: str) -> bool:
+        """They asked for a person ("transfer me to a live agent", "can I
+        speak to someone?")."""
+        from app.services import outbound_agents
+        return outbound_agents.asks_for_person(heard)
+
+    def _transfer_check(self, reason: str) -> str:
+        """The Voice Agent's transfer_call: "" when an extension may take
+        the call now (the call loop then puts them through), else why not."""
+        from app.services import outbound_agents
+        if not (self.out_agent and self.out_agent.get("extensions")):
+            return "no live agents are set up"
+        if not outbound_agents.available_extensions(outbound_agents.find_agent(self.out_agent["id"]) or self.out_agent):
+            return "no live agent is free (busy, at their limit or outside office hours)"
+        self.audit.event("transfer_requested", by="caller", reason=reason)
+        return ""
+
+    def _take_message(self, message: str, number: str = "", why: str = "") -> None:
+        """A message for the team: on the Follow-ups page, to call them back."""
+        source = "dial pad" if self.DIRECTION == "outbound" else "inbound call"
+        phone = (number or "").strip() or (self.caller_number if self.caller_number != "unknown" else "")
+        follow_ups.add("callback", source, phone=phone, name=self.caller_name, when="office hours",
+                       said=message, ref=self.call_id,
+                       note=f"Message for the team: {message}" + (f" ({why})" if why else "") +
+                            f". Agent: {(self.out_agent or {}).get('name', '')}.")
+        self.audit.event("message_taken", message=message, number=number)
+        _update_call(self.call_id, message=message)
+
+    def _voicemail_line(self) -> str:
+        from app.services import outbound_agents
+        cfg = self.agent.get_config()
+        return outbound_agents.voicemail_message(self.caller_name, (self.out_agent or {}).get("name") or cfg.agent_name,
+                                                 cfg.company_name)
+
+    def request_transfer(self, request: dict) -> str:
+        """The dashboard's Transfer button: check the choice now (so a wrong
+        one is reported at once), then the call loop puts them through.
+        Returns where the call is going, for the dashboard."""
+        from app.services import outbound_agents
+        if not self._answered():
+            raise ValueError("The call isn't connected yet: transfer once they answer.")
+        if self.transfer_request or self.ending:
+            raise ValueError("The call is already being transferred or ended.")
+        agent, prefer = outbound_agents.transfer_plan(request, self.out_agent)
+        ext = next((e for e in agent["extensions"] if e["id"] == prefer), None)
+        self.transfer_request = dict(request)
+        return ext["label"] if ext else f"the next free extension of {agent['name']}"
+
+    def _put_through(self, turn, request: Optional[dict] = None, line: Optional[str] = "") -> None:
+        """Transfer to a live-agent extension; all busy: offer a callback
+        (Follow-ups page). `request`: from the Transfer button (which
+        extension or number); None: the person asked for someone, so the
+        next free extension of the call's Outbound Agent."""
+        from app.services import outbound_agents
+        if request is None and not (self.out_agent and self.out_agent.get("extensions")):
+            # They asked for a person, but nobody takes transfers: callback or message.
+            why = "no live agents are set up"
+            self.audit.event("transfer_requested", by="caller", agent="", prefer="", result=why)
+            self._after_offer(self.offer_callback(why), {"name": (self.out_agent or {}).get("name", "")})
+            return
+        agent, prefer = outbound_agents.transfer_plan(request or {}, self.out_agent)
+        if line is None:
+            self.ending = True             # already said (the Voice Agent)
+        else:
+            turn(line or ("Of course. Let me put you through to one of my colleagues now. Please hold the line."
+                          if request is None else
+                          "I'm going to put you through to one of my colleagues now. Please hold the line."), end=True)
+        source = "dial pad" if self.DIRECTION == "outbound" else "inbound call"
+        self.audit.event("transfer_requested", by="dashboard" if request is not None else "caller",
+                         agent=agent.get("name", ""), prefer=prefer)
+
+        def done(result: dict) -> None:
+            self._after_offer(result, agent)
+
+        self.transfer_to_live_agent(agent, done, prefer=prefer)
+
+    def _after_offer(self, result: dict, agent: dict) -> None:
+        """A transfer's result: keep it on the call; a callback or a message
+        goes on the Follow-ups page."""
+        source = "dial pad" if self.DIRECTION == "outbound" else "inbound call"
+        _update_call(self.call_id, transfer=result)
+        if result["status"] == "message":
+            try:
+                self._take_message(result.get("message") or "", why=result.get("reason", ""))
+            except Exception as e:
+                logger.warning(f"Call {self.call_id[:8]}: message not recorded: {e}")
+            return
+        if result["status"] == "callback":
+            try:
+                follow_ups.add("callback", source,
+                               phone=self.caller_number if self.caller_number != "unknown" else "",
+                               name=self.caller_name, when=result.get("when") or "office hours",
+                               said=result.get("said", ""), ref=self.call_id,
+                               note=f"Live-agent transfer - call back: {result.get('reason', '')}. "
+                                    f"Agent: {agent.get('name', '')}.")
+            except Exception as e:
+                logger.warning(f"Call {self.call_id[:8]}: callback not recorded: {e}")
 
     # What the agent says when the caller decides (see call_intents).
     DECISION_LINES = {
@@ -396,7 +547,7 @@ class InboundCallSession(SipCallSession):
     }
     # Inbound: the caller rang us, so only these end the call (and "not
     # interested" only on its own: "I'm not interested in X, I want Y" is a request).
-    DECISIONS = ("do_not_call", "abusive", "wrong_number", "not_interested", "end_call")
+    DECISIONS = ("do_not_call", "abusive", "wrong_number", "not_interested", "end_call", "callback")
     STANDALONE_WORDS = 8
 
     def _decision(self, heard: str, turn_no: int, greeting: str) -> "tuple | None":
@@ -407,14 +558,12 @@ class InboundCallSession(SipCallSession):
             decision = "not_interested"      # "no" to "are you looking for a new role?"
         if decision not in self.DECISIONS:
             return None
-        if decision in ("not_interested", "wrong_number") and self.DIRECTION == "inbound" \
+        if decision in ("not_interested", "wrong_number", "callback") and self.DIRECTION == "inbound" \
                 and len(heard.split()) > self.STANDALONE_WORDS:
             return None
         said = self.DECISION_LINES.get(decision, "")
         if decision == "voicemail":
-            cfg = self.agent.get_config()
-            said = (f"Hello, this is {cfg.agent_name} from {cfg.company_name}. Sorry we missed you; "
-                    f"we'll try you again later. Goodbye.")
+            said = self._voicemail_line()
         if decision == "callback":
             when = call_intents.callback_when(heard)
             said = (f"No problem at all. We'll call you back {when}. Goodbye." if when else
@@ -457,7 +606,7 @@ class InboundCallSession(SipCallSession):
                          f"\"{greeting}\" Listen to their answer and carry on from there.")
         else:
             situation = f"{self.caller_name or 'A caller'} phoned the company; you answer as its receptionist."
-        return self.agent._build_system_prompt() + "\n\nTHIS CALL:\n" + situation
+        return self._system_prompt() + "\n\nTHIS CALL:\n" + situation
 
     def _voice_agent(self, greeting: str, transcript: list, deadline: float, link=None) -> str:
         """The conversation on the Deepgram Voice Agent (the Deepgram card):
@@ -485,7 +634,9 @@ class InboundCallSession(SipCallSession):
             self, prompt=prompt, greeting=greeting, transcript=transcript,
             save=lambda: _update_call(self.call_id, transcript=transcript), user_role="caller",
             decide=decide, on_outcome=on_outcome, lookup=lookup, deadline=deadline,
-            should_stop=lambda: self.hangup_requested, link=link, on_meeting=self._record_meeting)
+            should_stop=lambda: self.hangup_requested or bool(self.transfer_request), link=link,
+            on_meeting=self._record_meeting, on_transfer=self._transfer_check, wants_transfer=self._wants_person,
+            on_message=lambda msg, number: self._take_message(msg, number))
 
     def _adapt(self, reply: str) -> str:
         """Hook: reword a reply for this kind of call (inbound: as is)."""
@@ -503,7 +654,7 @@ class InboundCallSession(SipCallSession):
 
     def run(self) -> None:
         cfg = self.agent.get_config()
-        greeting = self._greeting(cfg)
+        greeting = call_rules.with_notices(self._greeting(cfg))   # AI disclosure, recording notice
         farewell = self._farewell(cfg)
         transcript: list = []
         outgoing = self.DIRECTION == "outbound"
@@ -511,7 +662,8 @@ class InboundCallSession(SipCallSession):
                   "caller_name": self.caller_name, "extension": self.inbound.get("extension"),
                   "status": "dialing" if outgoing else "ringing", "started_at": _now(),
                   "answered_at": None, "ended_at": None, "transcript": transcript, "error": None,
-                  "audit_dir": self.audit.dir.name}
+                  "audit_dir": self.audit.dir.name,
+                  "agent_id": (self.out_agent or {}).get("id"), "agent_name": (self.out_agent or {}).get("name")}
         _add_call(record)
         _live[self.call_id] = self
         logger.info(f"{self.DIRECTION.title()}: call {'to' if outgoing else 'from'} {self.caller_number} {self.caller_name!r}")
@@ -532,7 +684,7 @@ class InboundCallSession(SipCallSession):
                                    "its services, prices, opening hours, appointments and jobs.")
             # The agent knows it has already greeted the caller.
             self.agent.conversation_history[self.conv_id] = [
-                {"role": "system", "content": self.agent._build_system_prompt()},
+                {"role": "system", "content": self._system_prompt()},
                 {"role": "assistant", "content": greeting},
             ]
             deadline = time.time() + 60 * max(1, int(self.inbound.get("max_minutes") or 15))
@@ -563,10 +715,10 @@ class InboundCallSession(SipCallSession):
             else:
                 barge = None if agent_done else turn(greeting)
             silent, unclear, turn_no = 0, 0, 0
-            while not agent_done and self._answered() and not self.hangup_requested:
+            while not agent_done and self._answered() and not self.hangup_requested and not self.transfer_request:
                 heard = self.listen(barge)
                 barge = None
-                if not self._answered() or self.hangup_requested:
+                if not self._answered() or self.hangup_requested or self.transfer_request:
                     break
                 if not heard:
                     silent += 1
@@ -589,7 +741,9 @@ class InboundCallSession(SipCallSession):
                 if decided:
                     outcome, said = decided
                     self._record_decision(outcome, heard)
-                    if said:
+                    if outcome == "voicemail":
+                        self.leave_voicemail(said)      # after the greeting and beep
+                    elif said:
                         turn(said, end=True)
                     break
                 if _GOODBYE.search(heard):
@@ -599,6 +753,14 @@ class InboundCallSession(SipCallSession):
                     turn("I'm afraid we've reached the time limit for this call. " + farewell, end=True)
                     break
                 if not self._answered() or self.hangup_requested:
+                    break
+                if self._wants_person(heard):
+                    self._put_through(turn)
+                    break
+                if self._transfer_on_interest() and self._is_interested(heard, turn_no, greeting):
+                    self._record_decision("interested", heard)
+                    self._put_through(turn, line="Wonderful! Let me put you through to one of my colleagues, who can "
+                                                 "take you through the next steps. Please hold the line.")
                     break
                 # "Can you schedule a meeting with the recruiter?": ask when, pass it on.
                 meet = follow_ups.meeting_reply(self.meeting_state, heard, self._record_meeting)
@@ -618,6 +780,22 @@ class InboundCallSession(SipCallSession):
                 barge = turn(reply, end=end)
                 if end:
                     break
+            # They asked the Voice Agent for a person, and it told them to hold.
+            if self.caller_transfer and not self.transfer_request and self._answered() and not self.hangup_requested:
+                self._put_through(turn, line=None)
+            elif agent_done and getattr(self, "outcome", None) == "voicemail" and self._answered():
+                self.leave_voicemail(self._voicemail_line())
+            # The dashboard's Transfer button (stops the Voice Agent / the loop above).
+            elif (agent_done and not self.transfer_request and getattr(self, "outcome", None) == "interested"
+                    and self._transfer_on_interest() and self._answered() and not self.hangup_requested):
+                self._put_through(turn, line=None)    # the Voice Agent has told them to hold
+            if self.transfer_request and self._answered() and not self.hangup_requested:
+                request, self.transfer_request = self.transfer_request, None
+                try:
+                    self._put_through(turn, request)
+                except ValueError as e:
+                    logger.warning(f"Call {self.call_id[:8]}: transfer not possible: {e}")
+                    _update_call(self.call_id, transfer={"status": "failed", "reason": str(e)})
             final = "completed"
         except Exception as e:
             logger.warning(f"{self.DIRECTION.title()} call {self.call_id[:8]} failed: {e}")
@@ -664,12 +842,14 @@ class InboundCallSession(SipCallSession):
                                   "dial pad" if self.DIRECTION == "outbound" else "inbound call")
             _update_call(self.call_id, status=final, ended_at=_now(), transcript=transcript,
                          ended_by="agent" if self.we_hung_up else "caller")
-            if self.DIRECTION == "outbound":
-                # A callback request or an answering machine: dialled again later.
+            if self.DIRECTION == "outbound" or final == "callback":
+                # A callback request or an answering machine: dialled again later
+                # (inbound: "call me back tomorrow at 10").
                 try:
                     follow_ups.after_dialed_call(self.call_id, self.caller_number, self.caller_name, final,
                                                  getattr(self, "callback_when", ""),
-                                                 getattr(self, "outcome_said", "") or said)
+                                                 getattr(self, "outcome_said", "") or said,
+                                                 source="dial pad" if self.DIRECTION == "outbound" else "inbound call")
                 except Exception as e:
                     logger.warning(f"Call {self.call_id[:8]}: follow-up not recorded: {e}")
             logger.info(f"{self.DIRECTION.title()}: call with {self.caller_number} ended ({final})")
@@ -698,24 +878,26 @@ class InboundCallSession(SipCallSession):
 
 
 class DialedCallSession(InboundCallSession):
-    """The Make a Call dial pad: the agent phones a number over the SIP
+    """The Make Outbound Call dial pad: the agent phones a number over the SIP
     Account and holds the same receptionist conversation as an inbound call."""
 
     DIRECTION = "outbound"
     AUDIT_FIRST_EVENT = "dialing"
 
     def __init__(self, settings: dict, number: str, name: str, loop: asyncio.AbstractEventLoop, agent,
-                 opening: str = ""):
+                 opening: str = "", out_agent: Optional[dict] = None):
         super().__init__(settings, None, loop, agent, number=number, name=name)
         self.dial = dial_target(number, settings)
         self.opening = (opening or "").strip()
+        self.out_agent = out_agent
 
     def _greeting(self, cfg) -> str:
         """We are phoning them: say who is calling and why, then ask a
         question they can answer (not "how can I help you?")."""
         first = (self.caller_name.split() or [""])[0]
         text = self.opening or DEFAULT_DIAL_OPENING
-        out = (text.replace("{name}", first).replace("{agent}", cfg.agent_name or "the assistant")
+        who = (self.out_agent or {}).get("name") or cfg.agent_name or "the assistant"
+        out = (text.replace("{name}", first).replace("{agent}", who)
                    .replace("{company}", cfg.company_name or "our company"))
         # "Hello , this is" when no name was entered
         return re.sub(r"\s+([,.!?])", r"\1", re.sub(r"\s{2,}", " ", out)).strip()
@@ -769,14 +951,20 @@ DEFAULT_DIAL_OPENING = ("Hello {name}, this is {agent} calling from {company}. I
                         "calling about job opportunities with us. Are you currently looking for a new role?")
 
 
-def dial(number: str, name: str, agent, loop: asyncio.AbstractEventLoop, opening: str = "") -> str:
-    """Place a call from the dial pad in the background; returns its id."""
+def dial(number: str, name: str, agent, loop: asyncio.AbstractEventLoop, opening: str = "",
+         agent_id: str = "") -> str:
+    """Place a call from the dial pad in the background; returns its id.
+    `agent_id`: the Outbound Agent making it (its name, and its live-agent
+    extensions when they ask for a person); "" = the Agent Setup name."""
     settings = telephony.load_settings()
     if settings.get("provider") != "sip":
         raise SipError("The dial pad calls through the SIP / VoIP Account: choose SIP as the provider in Agent Setup.")
     missing = telephony.missing_settings(settings)
     if missing:
         raise SipError("The SIP Account is not set up yet: missing " + ", ".join(missing))
+    never = call_rules.refused(number, settings)
+    if never:
+        raise SipError(never)
     listed = dnc.get(number)
     if listed:
         raise SipError(f"{number} is on the Do Not Call list (they asked not to be called on "
@@ -784,10 +972,31 @@ def dial(number: str, name: str, agent, loop: asyncio.AbstractEventLoop, opening
     blocked = call_rules.check(number)
     if blocked:
         raise SipError(blocked[1] + " (Settings › GuardRails › Call Rules)")
+    from app.services import outbound
+    lines = max(1, int(settings.get("max_concurrent_calls") or 1))
+    if outbound.active_job_calls() + outbound.dial_pad_calls() >= lines:
+        raise SipError(f"All {lines} call line{'s are' if lines != 1 else ' is'} in use (job calls and dial-pad calls "
+                       "together, Settings › Calling › max concurrent calls). Try again when a call ends.")
+    out_agent = None
+    if agent_id:
+        from app.services import outbound_agents
+        out_agent, why = outbound_agents.pick_agent(agent_id)
+        if not out_agent:
+            raise SipError(why + " (Settings › Agent › Agents Setup)")
     call_rules.note_call(number)
-    session = DialedCallSession(settings, number, name, loop, agent, opening=opening)
+    session = DialedCallSession(settings, number, name, loop, agent, opening=opening, out_agent=out_agent)
     threading.Thread(target=session.run, daemon=True, name=f"dial-{session.call_id[:8]}").start()
     return session.call_id
+
+
+def transfer(call_id: str, request: dict) -> str:
+    """The Transfer button on a live call: {"ext_id": ...}, {"target":
+    "205"} or {} (the next free extension of the call's agent)."""
+    session = _live.get(call_id)
+    if not session:
+        raise LookupError("That call is not in progress")
+    req = {k: str(request.get(k) or "").strip() for k in ("ext_id", "target") if request.get(k)}
+    return session.request_transfer(req)
 
 
 def hangup(call_id: str) -> bool:

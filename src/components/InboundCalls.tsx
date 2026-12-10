@@ -150,7 +150,7 @@ export default function InboundCalls() {
       )}
 
       {/* Totals */}
-      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
+      <div data-tour="in-totals" className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
         {cards.map(([label, value, icon]) => (
           <div key={label} className="bg-gray-900 border border-gray-800 rounded-xl p-4">
             <div className="text-xs text-gray-400 flex items-center gap-2"><i className={`fa-solid ${icon}`}></i>{label}</div>
@@ -160,7 +160,7 @@ export default function InboundCalls() {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3">
+      <div data-tour="in-filters" className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
           <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm"></i>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search caller number, name or what was said…"
@@ -187,7 +187,7 @@ export default function InboundCalls() {
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
         {/* Call list */}
-        <div className="lg:col-span-2 bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
+        <div data-tour="in-list" className="lg:col-span-2 bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-gray-800 text-sm text-gray-400">
             {filtered.length} call{filtered.length === 1 ? '' : 's'}
           </div>
@@ -219,7 +219,7 @@ export default function InboundCalls() {
         </div>
 
         {/* Call details */}
-        <div className="lg:col-span-3 bg-gray-900 border border-gray-800 rounded-xl p-5">
+        <div data-tour="in-details" className="lg:col-span-3 bg-gray-900 border border-gray-800 rounded-xl p-5">
           {!selectedCall ? (
             <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-sm text-gray-500">
               <i className="fa-solid fa-hand-pointer text-2xl mb-2"></i>

@@ -394,12 +394,15 @@ async def place_call(settings: dict, to_number: str, call_id: str) -> str:
                                  "Agent Setup > VoIP & Calling to call extensions")
         sip_uri = f"sip:{to_number}@{domain}"
     dial_to = sip_uri or to_number
+    from app.services import call_rules
+    limit = 60 * int(call_rules.get()["max_call_minutes"])     # Call Rules: longest job call, in seconds
 
     async with httpx.AsyncClient(timeout=20) as client:
         if pid in ("twilio", "signalwire"):
             api, auth = _twilio_compatible_base(pid, creds)
             data = {"To": dial_to, "From": from_number, "Url": answer_url, "Method": "POST",
                     "StatusCallback": status_url, "StatusCallbackMethod": "POST", "Timeout": "30",
+                    "TimeLimit": str(limit),
                     # a list value is sent as one form field per event
                     "StatusCallbackEvent": ["initiated", "ringing", "answered", "completed"]}
             r = await client.post(api + "/Calls.json", data=data, auth=auth)
@@ -425,7 +428,7 @@ async def place_call(settings: dict, to_number: str, call_id: str) -> str:
                       "from": {"type": "phone", "number": from_number.lstrip("+")},
                       "answer_url": [answer_url], "answer_method": "POST",
                       "event_url": [status_url], "event_method": "POST",
-                      "ringing_timer": 30},
+                      "ringing_timer": 30, "length_timer": limit},
             )
             if r.status_code >= 300:
                 raise TelephonyError(f"Vonage error {r.status_code}: {r.text[:300]}")

@@ -150,7 +150,7 @@ def _for(when: str) -> str:
 # ---- dial-pad calls: dial callbacks and voicemails again ----
 
 def after_dialed_call(call_id: str, number: str, name: str, status: str, callback_when: str = "",
-                      said: str = "") -> Optional[dict]:
+                      said: str = "", source: str = "dial pad") -> Optional[dict]:
     """A dial-pad call ended. A callback request or an answering machine is
     dialled again (at the time asked for / after Call Rules' voicemail
     wait), up to `callback_max` times in a row; then it is left for the team."""
@@ -170,7 +170,7 @@ def after_dialed_call(call_id: str, number: str, name: str, status: str, callbac
     note = ("" if auto else
             "Not dialled automatically: callbacks are switched off in Call Rules." if not rules["callback_enabled"] else
             f"Not dialled automatically: already called back {round_no - 1} times (Call Rules limit). Call by hand.")
-    return add("callback", "dial pad", phone=number, name=name, when=when, said=said, ref=call_id, auto_dial=auto,
+    return add("callback", source, phone=number, name=name, when=when, said=said, ref=call_id, auto_dial=auto,
                round_no=round_no, due_at=due, note=("Answering machine. " if status == "voicemail" else "") + note)
 
 
@@ -195,6 +195,16 @@ async def dial_due() -> None:
     if not due:
         return
     it = due[0]
+    from app.services import call_rules
+    never = call_rules.refused(it["phone"], settings)
+    if never:
+        update(it["id"], status="failed", note=never[:300])
+        return
+    held = call_rules.check(it["phone"])
+    if held:
+        # A Call Rules wait (daily / weekly limit, gap, safe hours): not a failed dial.
+        update(it["id"], due_at=held[0], note=held[1][:300])
+        return
     try:
         call_id = inbound.dial(it["phone"], it.get("name") or "", agent, loop)
         update(it["id"], status="dialled", last_call_id=call_id, result="")

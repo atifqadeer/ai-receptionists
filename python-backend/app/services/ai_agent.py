@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.core import store
 from app.services import language_settings
 from app.services import ai_model
+from app.services import call_rules
 from app.models.schemas import (
     AgentConfig, CallContext, Message, AgentResponse
 )
@@ -114,7 +115,8 @@ class AIAgent:
         ("chat" or "calls", Settings > Agent > Languages)."""
         extra = (ai_model.get().get("instructions") or "").strip()
         extra = f"\n\nADDITIONAL INSTRUCTIONS FROM THE BUSINESS:\n{extra}" if extra else ""
-        return self._base_system_prompt() + extra + language_settings.prompt_rules(channel)
+        # The guardrails come after the business's own instructions, so those can't override them.
+        return self._base_system_prompt() + extra + call_rules.CONDUCT_RULES + language_settings.prompt_rules(channel)
 
     @property
     def client(self):
@@ -355,7 +357,7 @@ AVAILABLE INTENTS:
             "and helpfully from your own knowledge.\n"
             "- Decline only what is harmful, offensive or inappropriate, politely.\n"
             "- No lists, no markdown, no emojis. Do NOT end with a question: the call adds its own follow-up."
-        ) + language_settings.prompt_rules("calls")
+        ) + call_rules.CONDUCT_RULES + language_settings.prompt_rules("calls")
         messages = [{"role": "system", "content": system}]
         for turn in (history or [])[-6:]:
             messages.append(turn)

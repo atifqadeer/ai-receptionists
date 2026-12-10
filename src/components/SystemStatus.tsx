@@ -71,11 +71,11 @@ export default function SystemStatus() {
       if (voice.status === 'fulfilled') {
         const v = voice.value;
         out.push(v.tts_active === 'windows'
-          ? { name: 'Agent voice', icon: 'fa-volume-high', state: 'warn', label: 'Fallback', detail: 'Windows voice (no live voice key)', where: 'Agent › Identity & Voice' }
-          : { name: 'Agent voice', icon: 'fa-volume-high', state: 'ok', label: 'Live', detail: NAMES[v.tts_active] || v.tts_active, where: 'Agent › Identity & Voice' });
+          ? { name: 'Agent voice', icon: 'fa-volume-high', state: 'warn', label: 'Fallback', detail: 'Windows voice (no live voice key)', where: 'Agent › Voice' }
+          : { name: 'Agent voice', icon: 'fa-volume-high', state: 'ok', label: 'Live', detail: NAMES[v.tts_active] || v.tts_active, where: 'Agent › Voice' });
         out.push(v.stt_active === 'local'
-          ? { name: 'Speech recognition', icon: 'fa-ear-listen', state: 'ok', label: 'On this PC', detail: NAMES.local, where: 'Agent › Identity & Voice' }
-          : { name: 'Speech recognition', icon: 'fa-ear-listen', state: 'ok', label: 'Live', detail: NAMES[v.stt_active] || v.stt_active, where: 'Agent › Identity & Voice' });
+          ? { name: 'Speech recognition', icon: 'fa-ear-listen', state: 'ok', label: 'On this PC', detail: NAMES.local, where: 'Agent › Voice' }
+          : { name: 'Speech recognition', icon: 'fa-ear-listen', state: 'ok', label: 'Live', detail: NAMES[v.stt_active] || v.stt_active, where: 'Agent › Voice' });
       }
 
       if (calls.status === 'fulfilled') {
@@ -119,7 +119,7 @@ export default function SystemStatus() {
   const warnings = (tiles || []).filter((t) => t.state === 'warn').length;
 
   return (
-    <div className="bg-gray-900 rounded-xl border border-gray-800">
+    <div data-tour="system-status" className="bg-gray-900 rounded-xl border border-gray-800">
       <div className="flex items-center gap-3 px-6 py-4 flex-wrap">
         <button type="button" onClick={toggle} aria-expanded={open} aria-controls="system-status-body"
           className="flex items-center gap-3 flex-wrap text-left flex-1 min-w-0 group">

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { outboundApi, CallsResponse, OutboundCall, CallNote, CrmStatus } from '../utils/outboundApi';
 import { STATUS_STYLE, OUTCOME_STYLE, statusLabel, outcomeLabel } from '../utils/callStatus';
+import { useLocalStorage } from '../hooks/useLocalStorage';
+import AgentPicker, { useAgentChoices } from './AgentPicker';
 
-// Job Calls: contacts from your CRM (fetched from its API, set up in
+// Outbound Job Calls: contacts from your CRM (fetched from its API, set up in
 // Settings > Webhooks) or a CSV are called by the AI agent
 // about a matching job. Calls run through the VoIP provider set in
 // Settings > Calling.
@@ -30,6 +32,12 @@ export default function OutboundCalls() {
   const [show, setShow] = useState('all');          // 'all', 'last' or a batch key
   const [page, setPage] = useState(0);
   const [removing, setRemoving] = useState(false);
+  // Which Outbound Agent makes Call / Call all ('' = the agents take turns).
+  const agents = useAgentChoices();
+  const [agentId, setAgentId] = useLocalStorage('jobcalls-agent', '');
+  const pickedAgent = agents?.find((a) => a.id === agentId);
+  const callAgent = pickedAgent ? agentId : '';
+  const byAgent = pickedAgent ? ` (${pickedAgent.name})` : '';
 
   // Imports (fetches / CSV uploads), newest first, with their row counts.
   const batches = useMemo(() => {
@@ -170,7 +178,7 @@ export default function OutboundCalls() {
   return (
     <div className="space-y-6">
       {/* Status bar */}
-      <div className="bg-gray-900 rounded-xl border border-gray-800 p-4 flex flex-wrap items-center gap-3">
+      <div data-tour="job-status" className="bg-gray-900 rounded-xl border border-gray-800 p-4 flex flex-wrap items-center gap-3">
         <span className={`text-xs px-2.5 py-1 rounded-full ${data.configured ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}`}>
           <i className={`fa-solid ${data.configured ? 'fa-circle-check' : 'fa-triangle-exclamation'} mr-1.5`}></i>
           {data.configured ? 'VoIP ready' : `VoIP not set up: ${data.missing.join(', ')}`}
@@ -184,11 +192,15 @@ export default function OutboundCalls() {
             {data.within_calling_hours ? 'Within calling hours: queued contacts are being called.' : 'Outside calling hours: calls wait until the next calling window.'}
           </span>
         )}
-        <span className="text-xs text-gray-500">Change these in Settings › Calling.</span>
-        <button onClick={() => act(outboundApi.dialAll, 'Calling all queued contacts.')} disabled={!queued || !data.configured}
-          className="ml-auto px-4 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-medium disabled:opacity-40 flex items-center gap-2">
+        <span className="text-xs text-gray-500">Change these in Settings › Calling. Agents: Settings › Agent › Agents Setup.</span>
+        <div className="ml-auto flex flex-wrap items-center gap-3">
+        <AgentPicker value={agentId} onChange={setAgentId} agents={agents} defaultLabel="All agents, taking turns" />
+        <button onClick={() => act(() => outboundApi.dialAll(callAgent), `Calling all queued contacts${byAgent}.`)} disabled={!queued || !data.configured}
+          title={pickedAgent ? `${pickedAgent.name} makes these calls` : 'The outbound agents take turns'}
+          className="px-4 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-medium disabled:opacity-40 flex items-center gap-2">
           <i className="fa-solid fa-phone"></i>Call all queued ({queued})
         </button>
+        </div>
       </div>
 
       {notice && (
@@ -199,7 +211,7 @@ export default function OutboundCalls() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Where contacts come from */}
-        <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-4 flex flex-col">
+        <div data-tour="job-crm" className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-4 flex flex-col">
           <div className="flex items-start gap-3">
             <h3 className="text-lg font-semibold text-white flex items-center gap-2 flex-1">
               <i className="fa-solid fa-link text-violet-400"></i>From your CRM
@@ -267,7 +279,7 @@ export default function OutboundCalls() {
         </div>
 
         {/* CSV */}
-        <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-4">
+        <div data-tour="job-csv" className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-4">
           <h3 className="text-lg font-semibold text-white flex items-center gap-2">
             <i className="fa-solid fa-file-csv text-violet-400"></i>Upload Contacts (CSV)
           </h3>
@@ -293,7 +305,7 @@ export default function OutboundCalls() {
       </div>
 
       {/* Calls */}
-      <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
+      <div data-tour="job-calls" className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
         <div className="px-6 py-4 border-b border-gray-800 flex items-center gap-3 flex-wrap">
           <h3 className="text-lg font-semibold text-white">Contacts & Calls</h3>
           <span className="text-xs text-gray-500">({shown.length}{view !== 'all' ? ` of ${data.calls.length}` : ''})</span>
@@ -362,16 +374,26 @@ export default function OutboundCalls() {
                         <div className="text-xs text-sky-300/80 mt-1"><i className="fa-regular fa-clock mr-1"></i>asked: {c.callback_when}</div>
                       )}
                       {c.error && <div className="text-xs text-red-300 mt-1 max-w-xs truncate" title={c.error}>{c.error}</div>}
+                      {c.agent_name && <div className="text-xs text-gray-500 mt-1"><i className="fa-solid fa-user-tie mr-1"></i>{c.agent_name}</div>}
                     </td>
                     <td className="px-4 py-3">
                       {c.outcome ? <span className={`text-xs px-2 py-0.5 rounded-full ${OUTCOME_STYLE[c.outcome] || OUTCOME_STYLE.unknown}`}>{outcomeLabel(c.outcome)}</span> : <span className="text-gray-600">—</span>}
                       {c.send_details && <div className="text-xs text-gray-400 mt-1"><i className="fa-regular fa-envelope mr-1"></i>send details</div>}
+                      {c.transfer?.status === 'transferred' && (
+                        <div className="text-xs text-emerald-300/90 mt-1"><i className="fa-solid fa-right-left mr-1"></i>put through to {c.transfer.label}</div>
+                      )}
+                      {c.transfer?.status === 'callback' && (
+                        <div className="text-xs text-sky-300/80 mt-1" title={c.transfer.reason}><i className="fa-solid fa-phone-volume mr-1"></i>all busy: callback {c.transfer.when || 'office hours'}</div>
+                      )}
+                      {c.transfer?.status === 'callback_declined' && (
+                        <div className="text-xs text-gray-400 mt-1" title={c.transfer.reason}><i className="fa-solid fa-phone-slash mr-1"></i>all busy: no callback wanted</div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-gray-300">{c.attempts}</td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-1.5">
                         {['queued', 'no_answer', 'busy', 'failed'].includes(c.status) && (
-                          <button onClick={() => act(() => outboundApi.dial(c.id), `Calling ${c.applicant.first_name || c.applicant.phone}…`)} disabled={!data.configured}
+                          <button onClick={() => act(() => outboundApi.dial(c.id, callAgent), `Calling ${c.applicant.first_name || c.applicant.phone}${byAgent}…`)} disabled={!data.configured}
                             className="px-2.5 py-1.5 rounded-lg bg-violet-600/80 hover:bg-violet-600 text-white text-xs disabled:opacity-40" title={data.configured ? 'Call now' : 'Set up VoIP first'}>
                             <i className="fa-solid fa-phone mr-1"></i>Call
                           </button>

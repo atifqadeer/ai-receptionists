@@ -34,6 +34,7 @@ from app.api.chat_routes import chats_router
 from app.api.language_routes import languages_router
 from app.api.ai_model_routes import ai_model_router
 from app.api.call_rules_routes import call_rules_router
+from app.api.outbound_agents_routes import outbound_agents_router
 from app.api.dashboard_routes import dashboard_router
 from app.api.analytics_routes import analytics_report_router
 from app.api.widget_routes import widget_public_router, widget_admin_router, WidgetCorsMiddleware
@@ -124,6 +125,7 @@ app.include_router(chats_router, prefix="/api/chats", tags=["Text Simulator Chat
 app.include_router(languages_router, prefix="/api/languages", tags=["Languages"])
 app.include_router(ai_model_router, prefix="/api/ai-model", tags=["AI Model"])
 app.include_router(call_rules_router, prefix="/api/call-rules", tags=["Call Rules"])
+app.include_router(outbound_agents_router, prefix="/api/outbound-agents", tags=["Outbound Agents"])
 app.include_router(dashboard_router, prefix="/api/dashboard", tags=["Dashboard"])
 app.include_router(widget_admin_router, prefix="/api/widget", tags=["Website Chat"])
 app.include_router(widget_public_router, prefix="/widget", tags=["Website Chat Widget (public)"])

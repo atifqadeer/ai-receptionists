@@ -56,8 +56,8 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
       await persist();
       const r = await outboundApi.crmPull();
       await loadCrm();
-      setStatus({ ok: true, message: `Data refreshed: ${r.fetched} contacts fetched, ${r.added} new queued on Job Calls, `
-        + `${r.already_imported} already on Job Calls${r.already_called ? `, ${r.already_called} already called (not queued again)` : ''}`
+      setStatus({ ok: true, message: `Data refreshed: ${r.fetched} contacts fetched, ${r.added} new queued on Outbound Job Calls, `
+        + `${r.already_imported} already on Outbound Job Calls${r.already_called ? `, ${r.already_called} already called (not queued again)` : ''}`
         + `${r.rejected?.length ? `, ${r.rejected.length} rejected` : ''}.` });
     } catch (e: any) {
       setStatus({ ok: false, message: e.message || 'Could not fetch from the portal' });
@@ -217,7 +217,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {([
               ['auto', 'Call automatically', 'Dial new contacts straight away, within the calling hours below.'],
-              ['manual', 'Call manually', 'Queue contacts; you press Call or Call all on the Job Calls page.'],
+              ['manual', 'Call manually', 'Queue contacts; you press Call or Call all on the Outbound Job Calls page.'],
             ] as const).map(([mode, title, desc]) => (
               <button key={mode} onClick={() => set({ call_mode: mode })}
                 className={`text-left p-4 rounded-lg border transition-all ${s.call_mode === mode ? 'border-violet-500 bg-violet-600/10' : 'border-gray-700 hover:border-gray-600'}`}>
@@ -357,7 +357,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
             ) : (
               <span className="text-gray-300">
                 <i className="fa-solid fa-circle-check text-emerald-400 mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString()}:{' '}
-                {crm.last.fetched} fetched, {crm.last.added} new queued, {crm.last.already_imported} already on Job Calls
+                {crm.last.fetched} fetched, {crm.last.added} new queued, {crm.last.already_imported} already on Outbound Job Calls
                 {crm.last.already_called ? `, ${crm.last.already_called} already called` : ''}
                 {crm.last.rejected?.length ? `, ${crm.last.rejected.length} rejected (${crm.last.rejected.map((x) => x.reason).slice(0, 2).join('; ')})` : ''}
                 <span className="text-gray-500"> · {crm.imported_total} imported in total</span>

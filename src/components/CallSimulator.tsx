@@ -756,7 +756,7 @@ export default function CallSimulator() {
             <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Agent</h3>
             <p><span className="text-gray-500">Name:</span> <span className="text-gray-200">{chat.agent_name}</span></p>
             <p><span className="text-gray-500">Company:</span> <span className="text-gray-200">{chat.company_name}</span></p>
-            <p className="text-gray-500 pt-1">Want to hear it? Try a voice call in <span className="text-gray-300">Make a Call</span>.</p>
+            <p className="text-gray-500 pt-1">Want to hear it? Try a voice call in <span className="text-gray-300">Make Outbound Call</span>.</p>
           </div>
         </aside>
       )}

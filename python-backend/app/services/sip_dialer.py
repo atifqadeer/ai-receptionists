@@ -164,7 +164,7 @@ _tts_lock = threading.Lock()
 
 
 # The Windows fallback voice follows the gender of the live voice chosen in
-# Settings > Agent > Identity & Voice, so a male agent isn't read out by a
+# Settings > Agent > Voice, so a male agent isn't read out by a
 # female voice when the provider is unreachable.
 _gender_cache: dict = {"at": 0.0, "gender": ""}
 
@@ -621,6 +621,8 @@ def _fix_pyvoip_requests() -> None:
 
     def parse_message(self, message):
         if message.type == SIP.SIPMessageType.MESSAGE and message.method in _EXTRA_METHODS:
+            if message.method == "NOTIFY":
+                _note_refer_progress(message)
             try:
                 self.out.sendto(_ok_for(message.raw).encode("utf8"), (self.server, self.port))
             except Exception as e:
@@ -655,6 +657,10 @@ def _fix_pyvoip_responses() -> None:
         if message.type != SIP.SIPMessageType.MESSAGE:
             method = (message.headers.get("CSeq") or {}).get("method", "")
             code = int(message.status)
+            if method == "REFER":
+                # The PBX's answer to our call transfer (blind_transfer).
+                _refer_results[message.headers.get("Call-ID")] = (code, message.raw)
+                return
             if method == "CANCEL":
                 # The PBX's answer to our CANCEL: 200 = it will stop ringing.
                 logger.info(f"SIP: PBX answered our CANCEL with {code} {message.status.phrase} "
@@ -681,6 +687,124 @@ def _fix_pyvoip_responses() -> None:
 
 
 _cancel_confirmed: set = set()   # Call-IDs whose CANCEL the PBX answered with 200
+_refer_results: dict = {}        # Call-ID -> (status code, raw answer) for our REFER
+_refer_progress: dict = {}       # Call-ID -> latest status of the transferred call (NOTIFY sipfrag)
+
+
+def _note_refer_progress(message) -> None:
+    """The PBX tells us how our transfer is going in NOTIFYs (RFC 3515):
+    a "message/sipfrag" body like "SIP/2.0 486 Busy Here"."""
+    raw = message.raw.decode("utf8", "replace") if isinstance(message.raw, bytes) else str(message.raw)
+    head, _, body = raw.partition("\r\n\r\n")
+    if not re.search(r"^(Event|o):\s*refer", head, re.I | re.M):
+        return
+    m = re.search(r"SIP/2\.0\s+(\d{3})", body)
+    if m:
+        _refer_progress[message.headers.get("Call-ID")] = int(m.group(1))
+
+
+def _digest(raw: bytes, method: str, uri: str, user: str, password: str) -> Optional[tuple]:
+    """(header name, value) answering the PBX's 401 / 407 challenge in
+    `raw` for `method uri` (RFC 2617 digest, MD5, with or without qop)."""
+    import hashlib
+    text = raw.decode("utf8", "replace") if isinstance(raw, bytes) else str(raw)
+    m = re.search(r"^(WWW|Proxy)-Authenticate:\s*Digest\s+(.+)$", text, re.I | re.M)
+    if not m:
+        return None
+    params = dict((k.lower(), v.strip('"')) for k, v in re.findall(r'(\w+)=("[^"]*"|[^,\s]+)', m.group(2)))
+    realm, nonce = params.get("realm", ""), params.get("nonce", "")
+    md5 = lambda s: hashlib.md5(s.encode("utf8")).hexdigest()   # noqa: E731
+    ha1, ha2 = md5(f"{user}:{realm}:{password}"), md5(f"{method}:{uri}")
+    value = f'Digest username="{user}", realm="{realm}", nonce="{nonce}", uri="{uri}", algorithm=MD5'
+    if "auth" in (params.get("qop") or "").split(","):
+        cnonce, nc = uuid.uuid4().hex[:16], "00000001"
+        value += f', qop=auth, nc={nc}, cnonce="{cnonce}", response="{md5(f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}")}"'
+    else:
+        value += f', response="{md5(f"{ha1}:{nonce}:{ha2}")}"'
+    if params.get("opaque"):
+        value += f', opaque="{params["opaque"]}"'
+    header = "Proxy-Authorization" if m.group(1).lower() == "proxy" else "Authorization"
+    return header, value
+
+
+def blind_transfer(call, target: str, timeout: float = 4.0, ring_wait: float = 30.0,
+                   still_up: Optional[Callable] = None) -> tuple:
+    """Transfer an answered call to `target` (an extension or a number as
+    the PBX dials it): send the PBX a REFER in the call's dialog (RFC 3515).
+    Returns (ok, detail, code). After a 2xx the PBX rings `target` and
+    reports how it went in NOTIFYs; while our side of the call is still up
+    we wait up to `ring_wait` seconds for that: busy, declined or no answer
+    is a failed transfer (code 486, 603, 480, 408 ...) and the applicant
+    is still with us. Our side ending, or no report, counts as connected.
+    Our side is then ended with a BYE as usual (the request's CSeq is
+    moved on, so that BYE comes after the REFER)."""
+    sip = call.phone.sip
+    request = call.request
+    call_id = request.headers.get("Call-ID")
+    # pyVoIP builds in-dialog requests for BYE only: start from that one.
+    base = sip.gen_bye(request).split("\r\n")
+    uri = base[0].split(" ")[1]
+    cseq = int(request.headers["CSeq"]["check"]) + 1
+
+    def build(n: int, auth: Optional[tuple]) -> str:
+        lines = [f"REFER {uri} SIP/2.0"]
+        for line in base[1:]:
+            low = line.lower()
+            if not line or low.startswith("content-length"):
+                continue
+            if low.startswith("via:"):
+                line = re.sub(r"branch=[^;\s]+", f"branch=z9hG4bK{uuid.uuid4().hex[:24]}", line)
+            elif low.startswith("cseq:"):
+                line = f"CSeq: {n} REFER"
+            lines.append(line)
+        lines += [f"Refer-To: <sip:{target}@{sip.server}>",
+                  f"Referred-By: <sip:{sip.username}@{sip.server}>"]
+        if auth:
+            lines.append(f"{auth[0]}: {auth[1]}")
+        return "\r\n".join(lines + ["Content-Length: 0", "", ""])
+
+    def send(message: str) -> Optional[tuple]:
+        _refer_results.pop(call_id, None)
+        for wait in (0.5, 1.0, 2.0, timeout):      # UDP: resend until the PBX answers
+            try:
+                sip.out.sendto(message.encode("utf8"), (sip.server, sip.port))
+            except OSError as e:
+                return 0, str(e).encode()
+            end = time.time() + wait
+            while time.time() < end:
+                if call_id in _refer_results:
+                    return _refer_results.pop(call_id)
+                time.sleep(0.05)
+        return None
+
+    logger.info(f"SIP: transferring call {str(call_id)[:8]} to {target}")
+    _refer_progress.pop(call_id, None)
+    answer = send(build(cseq, None))
+    if answer and answer[0] in (401, 407):
+        auth = _digest(answer[1], "REFER", uri, sip.username, sip.password)
+        if auth:
+            cseq += 1
+            answer = send(build(cseq, auth))
+    # Whatever happened, the next BYE must have a higher CSeq than our REFERs.
+    request.headers["CSeq"]["check"] = str(cseq)
+    if not answer:
+        return False, "the PBX did not answer the transfer request", 0
+    code = answer[0]
+    if not 200 <= code < 300:
+        return False, f"the PBX refused the transfer ({code} {_REJECTED.get(code, '')})".replace(" )", ")"), code
+    # Accepted: wait for the extension to answer, be busy or ring out.
+    end = time.time() + ring_wait
+    while time.time() < end:
+        got = _refer_progress.get(call_id)
+        if got and got >= 200:
+            _refer_progress.pop(call_id, None)
+            if got < 300:
+                return True, f"answered ({got})", got
+            return False, f"{_REJECTED.get(got, 'not connected').lower()} ({got})", got
+        if still_up is not None and not still_up():
+            return True, f"accepted by the PBX ({code}); it ended our side of the call", code
+        time.sleep(0.2)
+    return True, f"accepted by the PBX ({code}); no result reported", code
 
 
 def cancel_invite(call, on_result: Optional[Callable] = None) -> None:
@@ -992,6 +1116,10 @@ class SipCallSession(threading.Thread):
         self.whisper_prompt = WHISPER_PROMPT
         self.cloud_slow = 0        # cloud speech-to-text answers that missed their time budget
         self.ending = False        # the agent is saying goodbye (so the call isn't "hung up" by them)
+        # The dashboard's Transfer button: {"ext_id"/"target"/"agent_id"}.
+        # Speaking and listening stop at once, and the call loop puts them through.
+        self.transfer_request = None
+        self.caller_transfer = False     # the other person asked for a live agent (Voice Agent)
 
     # Run a coroutine of the call store on the main loop and wait for it.
     def _store(self, coro):
@@ -1059,7 +1187,7 @@ class SipCallSession(threading.Thread):
         start = time.time()
         line_end = start            # when the audio queued on the line finishes playing
         pos = 0
-        while self._answered():
+        while self._answered() and not self.transfer_request:
             now = time.time()
             elapsed = now - start
             # Feed the line a little ahead, so stopping is quick. The audio
@@ -1178,7 +1306,7 @@ class SipCallSession(threading.Thread):
         gate = self._gate()
         self.audit.event("listening", after_barge_in=bool(barge), noise_floor=gate.floor,
                          voice_threshold=round(gate.threshold()))
-        while self._answered():
+        while self._answered() and not self.transfer_request:
             pcm16 = self._frame_in()
             audio += pcm16
             loud = gate.voice(audioop.rms(pcm16, 2))
@@ -1233,10 +1361,11 @@ class SipCallSession(threading.Thread):
                          unclear=self.unclear, listen_lag=round(time.time() - self.clock, 2))
         return result
 
-    def _voice_agent(self, conv, record: dict, transcript: list, save: Callable[[], None], link=None) -> str:
+    def _voice_agent(self, conv, record: dict, transcript: list, save: Callable[[], None], link=None,
+                     deadline: Optional[float] = None) -> str:
         """A job call held by the Deepgram Voice Agent (the Deepgram card):
         "done", "dropped" or "unavailable" (see deepgram_agent.converse)."""
-        from app.services import call_intents, deepgram_agent
+        from app.services import call_intents, deepgram_agent, outbound_agents
         from app.services.outbound import _now
         turns = {"n": 0}
 
@@ -1245,6 +1374,8 @@ class SipCallSession(threading.Thread):
             d = call_intents.detect(text, allow_voicemail=turns["n"] <= 2)
             if d is None and turns["n"] == 1 and call_intents.is_bare_no(text):
                 d = "not_interested"        # "no" to "would you be interested in this position?"
+            if d == "not_interested" and outbound_agents.referral_offer():
+                return None                 # the agent makes the referral offer before ending
             return (d, "") if d in call_intents.ENDING else None
 
         def on_outcome(outcome: str, heard: str, details: dict) -> None:
@@ -1255,6 +1386,8 @@ class SipCallSession(threading.Thread):
             record["outcome_said"] = heard
             if outcome == "callback":
                 record["callback_when"] = call_intents.callback_when(details.get("callback_when") or heard)
+            elif outcome == "interested" and details.get("callback_when"):
+                record["callback_when"] = str(details["callback_when"])[:80]   # the live-agent callback offer
             record.setdefault("notes", []).append({"at": _now(), "kind": "decision", "applicant": heard,
                                                    "agent": "", "interrupted": False,
                                                    "by": details.get("by") or "voice agent"})
@@ -1263,10 +1396,32 @@ class SipCallSession(threading.Thread):
         return deepgram_agent.converse(
             self, prompt=conv.voice_agent_prompt(), greeting=conv.opening(), transcript=transcript, save=save,
             user_role="applicant", decide=decide, on_outcome=on_outcome, lookup=conv.voice_agent_lookup,
-            link=link, on_meeting=conv._record_meeting)
+            link=link, on_meeting=conv._record_meeting, deadline=deadline,
+            on_referral=getattr(conv, "record_referral", None),
+            on_transfer=lambda reason: self._job_transfer_check(conv, reason),
+            wants_transfer=outbound_agents.asks_for_person,
+            on_message=lambda msg, number: self._job_message(conv, record, msg, number))
+
+    def _job_transfer_check(self, conv, reason: str) -> str:
+        """The applicant asked for a person: "" when one of the agent's
+        extensions may take it now, else why not."""
+        from app.services import outbound_agents
+        agent = conv._agent() if hasattr(conv, "_agent") else None
+        if not agent or not agent.get("extensions"):
+            return "no live agents are set up for this agent"
+        if not outbound_agents.available_extensions(agent):
+            return "no live agent is free (busy, at their limit or outside office hours)"
+        self.audit.event("transfer_requested", by="applicant", reason=reason)
+        return ""
+
+    def _job_message(self, conv, record: dict, message: str, number: str = "") -> None:
+        from app.services import outbound
+        conv.book_transfer_callback("the applicant left a message", said=message,
+                                    note=f"Message: {message}" + (f" (call back on {number})" if number else ""))
+        self._store(outbound.update_call(self.call_id, transfer=record.get("transfer"), message=message))
 
     def run(self) -> None:
-        from app.services import deepgram_agent, outbound
+        from app.services import deepgram_agent, outbound, outbound_agents
         from pyVoIP.VoIP import CallState
         final = "failed"
         link = None
@@ -1296,6 +1451,9 @@ class SipCallSession(threading.Thread):
                 return
             self.audit.answered()
             self.clock = time.time()
+            # Call Rules: the longest a job call may last.
+            from app.services import call_rules
+            deadline = self.clock + 60 * int(call_rules.get()["max_call_minutes"])
             self._store(outbound.update_call(self.call_id, status="in_progress", answered_at=outbound._now()))
             record = outbound.get_call(self.call_id)
             job = record.get("job", {})
@@ -1324,7 +1482,7 @@ class SipCallSession(threading.Thread):
             # rule-based conversation below only runs when it can't be reached.
             how = "unavailable"
             if (link is not None or deepgram_agent.enabled()) and hasattr(conv, "voice_agent_prompt"):
-                how = self._voice_agent(conv, record, transcript, save, link)
+                how = self._voice_agent(conv, record, transcript, save, link, deadline=deadline)
             agent_done = how == "done"
             if how == "dropped" and self._answered():
                 barge = turn("Sorry, the line dropped for a moment. Could you say that again?", False)
@@ -1332,6 +1490,12 @@ class SipCallSession(threading.Thread):
                 barge = None if agent_done else turn(conv.opening(), False)
             unclear_streak = 0
             while not agent_done and self._answered():
+                if time.time() > deadline:
+                    self.audit.event("time_limit", minutes=call_rules.get()["max_call_minutes"])
+                    record["outcome"] = record.get("outcome") or "undecided"
+                    turn("I'm afraid we've reached the time limit for this call. A recruiter will follow up "
+                         "with you. Thank you for your time, goodbye.", True)
+                    break
                 interrupted = barge is not None
                 heard = self.listen(barge)
                 if not self._answered():
@@ -1349,7 +1513,16 @@ class SipCallSession(threading.Thread):
                 unclear_streak = 0
                 if heard:
                     transcript.append({"role": "applicant", "text": heard, "interrupted": interrupted})
+                if heard and outbound_agents.asks_for_person(heard):
+                    agent = conv._agent() if hasattr(conv, "_agent") else None
+                    if agent and agent.get("extensions"):
+                        self.audit.event("transfer_requested", by="applicant", heard=heard)
+                        turn("Of course. Let me put you through to one of my colleagues now. Please hold the line.", True)
+                        self.caller_transfer = True
+                        break
                 reply, end = conv.reply(heard, interrupted=interrupted)
+                if end and record.get("outcome") == "voicemail" and self._answered():
+                    self.wait_quiet()           # the greeting and beep first
                 notes = record.get("notes") or []
                 self.audit.event("reply", heard=heard, interrupted=interrupted, end_call=end,
                                  kind=notes[-1]["kind"] if heard and notes else "silence",
@@ -1358,6 +1531,24 @@ class SipCallSession(threading.Thread):
                 if end:
                     break
             save()
+            # Outbound Agents: an interested applicant goes to a live agent.
+            # The Standard way asked for it (transfer "requested"); the Voice
+            # Agent was told in its instructions what to do (transfer_plan).
+            plan = (record.get("state") or {}).get("transfer_plan") if agent_done else                 ("transfer" if (record.get("transfer") or {}).get("status") == "requested" else None)
+            if self.caller_transfer and self._answered():
+                self._transfer(conv, record, asked=True)     # they asked for a person
+            elif agent_done and record.get("outcome") == "voicemail" and self._answered():
+                self.leave_voicemail(conv.voicemail_line() if hasattr(conv, "voicemail_line") else "")
+            elif record.get("outcome") == "interested" and hasattr(conv, "transfer_ready"):
+                if plan == "transfer" and self._answered():
+                    self._transfer(conv, record)
+                elif plan == "callback":
+                    # The Voice Agent offered a callback; "no" = they didn't want one.
+                    when = (record.get("callback_when") or "").strip()
+                    declined = outbound_agents.callback_reply(when)[0] == "no" if when else False
+                    conv.book_transfer_callback("no live agent was free (all busy, full or outside office hours)",
+                                                when="" if declined else when, declined=declined)
+                    self._store(outbound.update_call(self.call_id, transfer=record.get("transfer")))
             final = "completed"
             if not self.ending and not self._answered():
                 final = "hung_up"          # the applicant put the phone down mid-conversation
@@ -1391,6 +1582,169 @@ class SipCallSession(threading.Thread):
                 logger.error(f"SIP call {self.call_id}: could not record the result: {e}")
 
 
+    def _transfer(self, conv, record: dict, asked: bool = False) -> None:
+        """Job calls: put an interested applicant (or one who `asked` for a
+        person) through to one of the agent's live-agent extensions (see
+        transfer_to_live_agent)."""
+        from app.services import outbound
+        if (record.get("transfer") or {}).get("status") == "callback":
+            return                       # already told: a colleague will call back
+        agent = conv._agent()
+        if not agent or not agent.get("extensions"):
+            if asked and self._answered():
+                done_none = self.offer_callback("no live agents are set up for this agent")
+                conv.book_transfer_callback(done_none.get("reason", ""), when=done_none.get("when", ""),
+                                            declined=done_none["status"] == "callback_declined",
+                                            said=done_none.get("message") or done_none.get("said", ""),
+                                            note=(f"Message: {done_none['message']}" if done_none.get("message") else ""))
+                self._store(outbound.update_call(self.call_id, transfer=record.get("transfer")))
+            return
+
+        def done(result: dict) -> None:
+            if result["status"] == "transferred":
+                record["transfer"] = result
+            else:
+                conv.book_transfer_callback(result.get("reason", ""), when=result.get("when", ""),
+                                            declined=result["status"] == "callback_declined",
+                                            said=result.get("message") or result.get("said", ""),
+                                            note=(f"Message: {result['message']}" if result.get("message") else ""))
+            self._store(outbound.update_call(self.call_id, transfer=record.get("transfer")))
+
+        self.transfer_to_live_agent(agent, done)
+
+    def transfer_to_live_agent(self, agent: dict, done: Callable, prefer: str = "") -> None:
+        """Try the agent's live-agent extensions one after another (in turn,
+        skipping those off, closed, at their limit or busy). The PBX saying
+        busy or no answer moves on to the next one (and marks that one busy
+        for a few minutes). None free: offer the other person a callback and
+        ask when. `done(result)` gets {"status": "transferred", "label",
+        "target", ...}, {"status": "callback", "when", "reason"} or
+        {"status": "callback_declined", "reason"}. `prefer`: the extension
+        to try first (chosen with the dashboard's Transfer button)."""
+        from app.services import outbound_agents
+        self.ending = True
+        tried, failed = (), []
+        for _ in agent["extensions"]:
+            ext = outbound_agents.take_extension(agent, skip=tried, prefer="" if tried else prefer)
+            if not ext:
+                break
+            tried += (ext["id"],)
+            target = dial_target(ext["target"], self.settings)
+            self.audit.event("transfer", to=ext["label"], target=target)
+            try:
+                ok, detail, code = blind_transfer(self.call, target, still_up=self._answered)
+            except Exception as e:
+                ok, detail, code = False, f"transfer failed: {e}", 0
+            self.audit.event("transfer_result", to=ext["label"], ok=ok, detail=detail)
+            if ok:
+                outbound_agents.mark_busy(ext["id"], float(agent.get("busy_minutes") or 0))
+                logger.info(f"SIP call {self.call_id}: transferred to {ext['label']} ({target})")
+                done({"status": "transferred", "label": ext["label"], "target": ext["target"],
+                      "at": _now_iso(), "detail": detail})
+                deadline = time.time() + 5          # the PBX usually ends our side itself
+                while self._answered() and time.time() < deadline:
+                    time.sleep(0.2)
+                return
+            outbound_agents.give_back_extension(ext["id"])
+            if code in (486, 600, 480, 408, 603, 487):
+                outbound_agents.mark_busy(ext["id"], outbound_agents.BUSY_RETRY_MINUTES)
+            failed.append(f"{ext['label']}: {detail}")
+            logger.warning(f"SIP call {self.call_id}: transfer to {ext['label']} failed: {detail}")
+            if not self._answered():
+                break                              # the other side has gone
+            if any(e["id"] not in tried for e in outbound_agents.available_extensions(agent)):
+                self.say("Sorry, that line is busy. Let me try another colleague.", interruptible=False)
+        why = "no live agent was free (all busy, full or outside office hours)"
+        if failed:
+            why = "no live agent could take the call (" + "; ".join(failed) + ")"
+        if not self._answered():
+            done({"status": "callback", "when": "", "reason": why})
+            return
+        done(self.offer_callback(why))
+
+    def take_message(self) -> str:
+        """Ask for their message and write it down (a few sentences, up to
+        MESSAGE_MAX_SECONDS). Returns what they said."""
+        from app.services import outbound_agents
+        barge = self.say(outbound_agents.MESSAGE_PROMPT, interruptible=False)
+        parts, end = [], time.time() + MESSAGE_MAX_SECONDS
+        while self._answered() and time.time() < end:
+            heard = self.listen(barge)
+            barge = None
+            if not heard:
+                break               # a pause: they've finished
+            parts.append(heard)
+            if len(parts) >= 6:
+                break
+        message = " ".join(parts).strip()
+        self.audit.event("message_taken", message=message)
+        return message
+
+    def wait_quiet(self, quiet_seconds: float = 1.2, max_seconds: float = 15.0) -> None:
+        """Wait until the line has been quiet for `quiet_seconds` (an
+        answering machine's greeting and beep are over), at most `max_seconds`."""
+        start = quiet_since = time.time()
+        while self._answered() and time.time() - start < max_seconds:
+            pcm16 = self._frame_in()
+            if audioop.rms(pcm16, 2) > QUIET_RMS:
+                quiet_since = time.time()
+            elif time.time() - quiet_since >= quiet_seconds:
+                break
+
+    def leave_voicemail(self, text: str) -> None:
+        """An answering machine picked up: wait for the beep, then leave `text`."""
+        if not text or not self._answered():
+            return
+        self.ending = True
+        self.wait_quiet()
+        if self._answered():
+            self.audit.event("voicemail_left", text=text)
+            self.say(text, interruptible=False)
+
+    def offer_callback(self, why: str) -> dict:
+        """No live agent free: ask whether they'd like a call back, and when."""
+        from app.services import outbound_agents
+        self.ending = False
+        answer, when, said = "unclear", "", ""
+        question = outbound_agents.CALLBACK_OFFER
+        for _ in range(2):
+            barge = self.say(question)
+            said = self.listen(barge) if self._answered() else ""
+            if not self._answered():
+                break
+            answer, when = outbound_agents.callback_reply(said)
+            if answer != "unclear" or not said:
+                break
+            question = ("Sorry, would you like a colleague to call you back? Just say yes or no, or a time that suits "
+                        "you. Or say message to leave a message.")
+        self.audit.event("callback_offer", heard=said, answer=answer, when=when)
+        if answer == "message" and self._answered():
+            message = self.take_message()
+            self.ending = True
+            if self._answered():
+                self.say(outbound_agents.MESSAGE_THANKS, interruptible=False)
+            return {"status": "message", "reason": why, "message": message, "said": said, "when": ""}
+        self.ending = True
+        if answer == "no":
+            if self._answered():
+                self.say("No problem at all. Thank you for your time, goodbye.", interruptible=False)
+            return {"status": "callback_declined", "reason": why, "said": said}
+        if self._answered():
+            self.say(outbound_agents.callback_confirm(when) + " Thank you for your time, goodbye.", interruptible=False)
+        return {"status": "callback", "when": when, "reason": why, "said": said}
+
+
+# ---- leaving / taking messages ----
+
+MESSAGE_MAX_SECONDS = 90         # the longest message a caller may leave
+QUIET_RMS = 300                  # below this the line counts as quiet (the end of a voicemail greeting)
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
 def dial_target(number: str, settings: dict) -> str:
     """What to dial on the PBX: extensions as they are; phone numbers in
     national format (+447700900123 -> 07700900123) with the outside-line
@@ -1399,6 +1753,9 @@ def dial_target(number: str, settings: dict) -> str:
     if re.fullmatch(r"\d{3,6}", number or ""):
         return number
     cc = re.sub(r"\D", "", settings.get("default_country_code") or "")
+    if (number or "").startswith("0"):
+        # Already as dialled locally (07700 900123, 0044..., a long PBX code).
+        return (creds.get("outside_prefix") or "").strip() + (number or "")
     digits = number.lstrip("+")
     national = "0" + digits[len(cc):] if cc and digits.startswith(cc) else "00" + digits
     return (creds.get("outside_prefix") or "").strip() + national

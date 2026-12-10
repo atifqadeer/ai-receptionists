@@ -90,7 +90,7 @@ export default function DncList() {
   return (
     <div className="space-y-6">
       {/* Summary */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div data-tour="list-stats" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           ['Numbers on the list', stats.total, 'fa-ban', 'text-red-300', 'bg-red-500/15'],
           ['Added in the last 7 days', stats.week, 'fa-calendar-week', 'text-amber-300', 'bg-amber-500/15'],
@@ -110,7 +110,7 @@ export default function DncList() {
       </div>
 
       {/* How it works + add */}
-      <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-4">
+      <div data-tour="dnc-add" className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-lg bg-red-500/15 flex items-center justify-center shrink-0"><i className="fa-solid fa-shield-halved text-red-300"></i></div>
           <div>
@@ -137,7 +137,7 @@ export default function DncList() {
       </div>
 
       {/* The list */}
-      <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
+      <div data-tour="list-root" className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
         <div className="p-4 border-b border-gray-800 flex flex-col md:flex-row md:items-center gap-3">
           <div className="relative flex-1">
             <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-500"></i>

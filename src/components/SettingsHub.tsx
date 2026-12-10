@@ -2,23 +2,35 @@ import SetupForm from './SetupForm';
 import Settings from './Settings';
 import CallRules from './CallRules';
 import LanguageSettings from './LanguageSettings';
+import OutboundAgents from './OutboundAgents';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 
-// One Settings page for everything: the agent (identity, scripts,
-// knowledge), calling (SIP account, inbound, outbound, call voice),
-// guardrails (call rules) and system settings. Each group has its own tabs;
-// the forms underneath are the same components as before, so what is
-// saved, and where, is unchanged.
+// One Settings page for everything: system settings, the agent (voice,
+// agents, referral offer, voicemail, scripts, knowledge), calling (SIP
+// account, inbound, outbound, call voice), webhooks and guardrails (call
+// rules). Each group has its own tabs; the forms underneath are the same
+// components as before, so what is saved, and where, is unchanged.
 
-type Tab = { id: string; label: string; icon: string };
+type Tab = { id: string; label: string; icon: string; note?: string };
 type Group = { id: string; label: string; icon: string; desc: string; saveNote: string; tabs: Tab[] };
 
 const GROUPS: Group[] = [
   {
-    id: 'agent', label: 'Agent', icon: 'fa-robot', desc: 'Identity, scripts & knowledge',
+    id: 'system', label: 'System', icon: 'fa-sliders', desc: 'Company, language & AI model',
+    saveNote: 'General and AI Model save with their own buttons.',
+    tabs: [
+      { id: 'general', label: 'General', icon: 'fa-cog' },
+      { id: 'ai', label: 'AI Model', icon: 'fa-brain' },
+    ],
+  },
+  {
+    id: 'agent', label: 'Agent', icon: 'fa-robot', desc: 'Voice, agents, scripts & knowledge',
     saveNote: 'Saved with Save Configuration and sent to the backend agent.',
     tabs: [
-      { id: 'identity', label: 'Identity & Voice', icon: 'fa-id-badge' },
+      { id: 'identity', label: 'Voice', icon: 'fa-microphone' },
+      { id: 'agents', label: 'Agents Setup', icon: 'fa-users', note: 'Saved with Save agents.' },
+      { id: 'referral', label: 'Referral Offer', icon: 'fa-gift', note: 'Saved with Save referral offer.' },
+      { id: 'voicemail', label: 'Voicemail', icon: 'fa-voicemail', note: 'Saved with Save voicemail.' },
       { id: 'behavior', label: 'Behavior & Scripts', icon: 'fa-comments' },
       { id: 'knowledge', label: 'Knowledge Base', icon: 'fa-book' },
       { id: 'languages', label: 'Languages', icon: 'fa-language' },
@@ -44,31 +56,30 @@ const GROUPS: Group[] = [
     saveNote: 'Call Rules save to the backend with their own button.',
     tabs: [{ id: 'calls', label: 'Call Rules', icon: 'fa-scale-balanced' }],
   },
-  {
-    id: 'system', label: 'System', icon: 'fa-sliders', desc: 'General, integrations & AI model',
-    saveNote: 'AI Model saves with its own button; the other tabs save as you type.',
-    tabs: [
-      { id: 'general', label: 'General', icon: 'fa-cog' },
-      { id: 'integrations', label: 'Integrations', icon: 'fa-plug' },
-      { id: 'ai', label: 'AI Model', icon: 'fa-brain' },
-    ],
-  },
 ];
 
+// Tabs drawn by the Agents Setup component (they save on their own).
+const AGENT_TABS = ['agents', 'referral', 'voicemail'];
+
 export default function SettingsHub() {
-  const [groupId, setGroupId] = useLocalStorage('settings-hub-group', 'agent');
+  const [groupId, setGroupId] = useLocalStorage('settings-hub-group', 'system');
   // The last tab opened in each group, so switching groups and back
   // returns to where you were.
   const [tabByGroup, setTabByGroup] = useLocalStorage<Record<string, string>>('settings-hub-tabs', {});
 
   const group = GROUPS.find((g) => g.id === groupId) ?? GROUPS[0];
-  const tab = group.tabs.find((t) => t.id === tabByGroup[group.id]) ?? group.tabs[0];
+  // Agents Setup lives under Agent, Outbound Calling under Calling
+  // (a tab remembered from where they used to be opens in its new place).
+  const saved = group.id === 'agent' && tabByGroup[group.id] === 'rules' ? 'agents'
+    : group.id === 'calling' && tabByGroup[group.id] === 'agents' ? 'rules' : tabByGroup[group.id];
+  const tab = group.tabs.find((t) => t.id === saved) ?? group.tabs[0];
   const selectTab = (id: string) => setTabByGroup({ ...tabByGroup, [group.id]: id });
+  const agentTab = group.id === 'agent' && AGENT_TABS.includes(tab.id);
 
   return (
     <div className="space-y-6">
       {/* Group tabs */}
-      <div role="tablist" aria-label="Settings groups" className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+      <div data-tour="set-groups" role="tablist" aria-label="Settings groups" className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
         {GROUPS.map((g) => {
           const active = g.id === group.id;
           return (
@@ -104,7 +115,7 @@ export default function SettingsHub() {
 
       {/* Sub-tabs */}
       <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-2 border-b border-gray-800">
-        <div role="tablist" aria-label={`${group.label} settings`} className="flex gap-1 overflow-x-auto -mb-px">
+        <div data-tour="set-tabs" role="tablist" aria-label={`${group.label} settings`} className="flex gap-1 overflow-x-auto -mb-px">
           {group.tabs.map((t) => {
             const active = t.id === tab.id;
             return (
@@ -125,16 +136,22 @@ export default function SettingsHub() {
             );
           })}
         </div>
-        <p className="text-xs text-gray-500 pb-2.5 flex items-center gap-1.5 shrink-0">
+        <p data-tour="set-save" className="text-xs text-gray-500 pb-2.5 flex items-center gap-1.5 shrink-0">
           <i className="fa-solid fa-circle-info"></i>
-          {group.saveNote}
+          {tab.note ?? group.saveNote}
         </p>
       </div>
 
       {/* Content. Agent and Calling share one form instance (it holds the
           VoIP settings across tabs), so edits survive switching tabs. */}
-      <div key={group.id === 'calling' ? 'agent' : group.id}>
-        {(group.id === 'agent' || group.id === 'calling' || group.id === 'webhooks') && tab.id !== 'languages' && <SetupForm section={tab.id} />}
+      <div data-tour="set-content" key={group.id === 'calling' ? 'agent' : group.id}>
+        {/* Agents Setup, Referral Offer and Voicemail save on their own; the shared form stays mounted (hidden) so its edits survive. */}
+        {(group.id === 'agent' || group.id === 'calling' || group.id === 'webhooks') && tab.id !== 'languages' && (
+          <div className={agentTab ? 'hidden' : ''}><SetupForm section={agentTab ? 'identity' : tab.id} /></div>
+        )}
+        {group.id === 'agent' && tab.id === 'agents' && <OutboundAgents key="agents" />}
+        {group.id === 'agent' && tab.id === 'referral' && <OutboundAgents key="referral" part="referral" />}
+        {group.id === 'agent' && tab.id === 'voicemail' && <OutboundAgents key="voicemail" part="voicemail" />}
         {group.id === 'agent' && tab.id === 'languages' && <LanguageSettings />}
         {group.id === 'automation' && <CallRules />}
         {group.id === 'system' && <Settings section={tab.id} />}

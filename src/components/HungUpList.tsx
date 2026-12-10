@@ -78,7 +78,7 @@ export default function HungUpList() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div data-tour="list-stats" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {([
           ['Hung-up calls', stats.total, 'fa-phone-slash', 'text-rose-300', 'bg-rose-500/15'],
           ['In the last 24 hours', stats.today, 'fa-clock', 'text-amber-300', 'bg-amber-500/15'],
@@ -95,7 +95,7 @@ export default function HungUpList() {
         ))}
       </div>
 
-      <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
+      <div data-tour="list-root" className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
         <div className="p-6 pb-4 flex items-start gap-3">
           <div className="w-10 h-10 rounded-lg bg-rose-500/15 flex items-center justify-center shrink-0"><i className="fa-solid fa-phone-slash text-rose-300"></i></div>
           <div>

@@ -11,10 +11,12 @@ import DncList from './components/DncList';
 import NotInterestedList from './components/NotInterestedList';
 import HungUpList from './components/HungUpList';
 import FollowUpsList from './components/FollowUpsList';
+import ReferralsList from './components/ReferralsList';
 import { API_BASE } from './utils/agentApi';
 import { AuthUser, signOut } from './utils/auth';
+import { TourProvider, useTour } from './tour/TourProvider';
 
-type Page = 'dashboard' | 'webchat' | 'realcall' | 'jobcalls' | 'followups' | 'dnc' | 'notinterested' | 'hungup' | 'inbound' | 'analytics' | 'settings';
+type Page = 'dashboard' | 'webchat' | 'realcall' | 'jobcalls' | 'followups' | 'dnc' | 'notinterested' | 'hungup' | 'referrals' | 'inbound' | 'analytics' | 'settings';
 
 // Green dot with a heartbeat ring: there are unread chat messages.
 function UnreadDot({ className = '' }: { className?: string }) {
@@ -23,6 +25,44 @@ function UnreadDot({ className = '' }: { className?: string }) {
       <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 animate-ping"></span>
       <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.8)]"></span>
     </span>
+  );
+}
+
+// The ? button in the top bar: replay this page's tour or the welcome tour.
+function HelpMenu() {
+  const tour = useTour();
+  const [open, setOpen] = useState(false);
+  const pick = (fn: () => void) => { setOpen(false); fn(); };
+  return (
+    <div className="relative">
+      <button data-tour="tour-help" onClick={() => setOpen(!open)} aria-label="Help and tours" aria-expanded={open} title="Help and tours"
+        className="w-9 h-9 rounded-full border border-gray-700 text-gray-300 hover:text-white hover:bg-gray-800 flex items-center justify-center">
+        <i className="fa-solid fa-question text-sm"></i>
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)}></div>
+          <div className="absolute right-0 mt-2 w-64 z-20 rounded-xl border border-gray-700 bg-gray-900 shadow-2xl overflow-hidden py-1">
+            {tour.hasPageTour && (
+              <button onClick={() => pick(tour.startPageTour)} className="w-full text-left px-4 py-2.5 text-sm text-gray-300 hover:bg-gray-800 hover:text-white flex items-center gap-2.5">
+                <i className="fa-solid fa-route text-xs text-violet-400 w-4 text-center"></i>Tour of this page
+              </button>
+            )}
+            <button onClick={() => pick(tour.startWelcomeTour)} className="w-full text-left px-4 py-2.5 text-sm text-gray-300 hover:bg-gray-800 hover:text-white flex items-center gap-2.5">
+              <i className="fa-solid fa-compass text-xs text-violet-400 w-4 text-center"></i>Welcome tour of the app
+            </button>
+            <div className="my-1 border-t border-gray-800"></div>
+            <label className="px-4 py-2.5 text-sm text-gray-300 hover:bg-gray-800 flex items-center gap-2.5 cursor-pointer">
+              <input type="checkbox" checked={tour.autoTours} onChange={(e) => tour.setAutoTours(e.target.checked)} className="accent-violet-500" />
+              Show tours on new pages
+            </label>
+            <button onClick={() => pick(tour.resetTours)} className="w-full text-left px-4 py-2.5 text-xs text-gray-500 hover:bg-gray-800 hover:text-gray-300">
+              Reset tours (show them all again)
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -81,13 +121,14 @@ function App({ user }: { user: AuthUser }) {
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-chart-line' },
     { id: 'analytics', label: 'Analytics', icon: 'fa-chart-bar' },
     { id: 'webchat', label: 'Chat', icon: 'fa-comments' },
-    { id: 'realcall', label: 'Make a Call', icon: 'fa-phone-volume' },
+    { id: 'realcall', label: 'Make Outbound Call', icon: 'fa-phone-volume' },
     { id: 'inbound', label: 'Inbound Calls', icon: 'fa-headset' },
-    { id: 'jobcalls', label: 'Job Calls', icon: 'fa-briefcase' },
+    { id: 'jobcalls', label: 'Outbound Job Calls', icon: 'fa-briefcase' },
     { id: 'followups', label: 'Follow-ups', icon: 'fa-calendar-check' },
     { id: 'dnc', label: 'Do Not Call', icon: 'fa-ban' },
     { id: 'notinterested', label: 'Not Interested', icon: 'fa-thumbs-down' },
     { id: 'hungup', label: 'Hung Up', icon: 'fa-phone-slash' },
+    { id: 'referrals', label: 'Referrals', icon: 'fa-gift' },
     { id: 'settings', label: 'Settings', icon: 'fa-sliders' },
   ];
 
@@ -99,6 +140,7 @@ function App({ user }: { user: AuthUser }) {
       case 'dnc': return <DncList />;
       case 'notinterested': return <NotInterestedList />;
       case 'hungup': return <HungUpList />;
+      case 'referrals': return <ReferralsList />;
       case 'followups': return <FollowUpsList />;
       case 'inbound': return <InboundCalls />;
       case 'webchat': return <WebsiteChat />;
@@ -109,6 +151,7 @@ function App({ user }: { user: AuthUser }) {
   };
 
   return (
+    <TourProvider email={user.email} name={(user.name || '').trim().split(/s+/)[0]} page={currentPage}>
     <div className="flex h-screen bg-gray-950 text-gray-100 overflow-hidden">
       {/* Sidebar */}
       <aside className={`${sidebarOpen ? 'w-64' : 'w-20'} bg-gray-900 border-r border-gray-800 flex flex-col transition-all duration-300`}>
@@ -128,6 +171,7 @@ function App({ user }: { user: AuthUser }) {
           {navItems.map((item) => (
             <button
               key={item.id}
+              data-tour={`nav-${item.id}`}
               onClick={() => setCurrentPage(item.id)}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all ${
                 currentPage === item.id
@@ -153,6 +197,7 @@ function App({ user }: { user: AuthUser }) {
         <div className="p-3 border-t border-gray-800 space-y-2">
           {/* Download Button */}
           <button
+            data-tour="download-db"
             onClick={handleDownload}
             disabled={downloading}
             className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:from-violet-700 hover:to-indigo-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
@@ -183,10 +228,11 @@ function App({ user }: { user: AuthUser }) {
           <div>
             <h2 className="text-xl font-bold text-white capitalize">
               {currentPage === 'realcall' ? 'Make a Voice Call' :
-               currentPage === 'jobcalls' ? 'Job Calls' : 
+               currentPage === 'jobcalls' ? 'Outbound Job Calls' : 
                currentPage === 'dnc' ? 'Do Not Call list' : 
                currentPage === 'notinterested' ? 'Not interested contacts' : 
                currentPage === 'hungup' ? 'Hung up calls' :
+               currentPage === 'referrals' ? 'Referrals' :
                currentPage === 'followups' ? 'Follow-ups' :
                currentPage === 'inbound' ? 'Inbound Calls' : 
                currentPage === 'webchat' ? 'Chat' : 
@@ -201,18 +247,20 @@ function App({ user }: { user: AuthUser }) {
               {currentPage === 'dnc' && 'People who asked not to be contacted again: the agent never calls these numbers'}
               {currentPage === 'notinterested' && 'People who turned a role down on a call: held for the Call Rules days, then they may be called about other roles'}
               {currentPage === 'hungup' && 'Calls where the contact put the phone down before the agent finished'}
+              {currentPage === 'referrals' && 'People that applicants referred on job calls, and the reward for each'}
               {currentPage === 'followups' && 'Callback and meeting requests from chat and calls: who asked, when for, and what happens next'}
               {currentPage === 'analytics' && 'View call history and performance metrics'}
               {currentPage === 'settings' && 'Agent, calling, automation and system settings in one place'}
             </p>
           </div>
           <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30">
+            <div data-tour="agent-status" className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30">
               <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></div>
               <span className="text-xs text-emerald-300 font-medium">Agent Online</span>
             </div>
+            <HelpMenu />
             <div className="relative">
-              <button onClick={() => setMenuOpen(!menuOpen)} aria-label="Account" aria-expanded={menuOpen}
+              <button data-tour="account-menu" onClick={() => setMenuOpen(!menuOpen)} aria-label="Account" aria-expanded={menuOpen}
                 title={user.email}
                 className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center text-white text-sm font-semibold hover:ring-2 hover:ring-violet-400/50">
                 {(user.name || user.email).trim().charAt(0).toUpperCase() || <i className="fa-solid fa-user text-sm"></i>}
@@ -243,6 +291,7 @@ function App({ user }: { user: AuthUser }) {
         </div>
       </main>
     </div>
+    </TourProvider>
   );
 }
 

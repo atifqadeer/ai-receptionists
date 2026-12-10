@@ -11,3 +11,7 @@ venv/
 
 # Mock CRM runtime data (recreated from samples)
 mock-crm/data/
+
+# Linux installer runtime (private Node/Python, logs) and Linux venv
+.runtime/
+.venv-linux/

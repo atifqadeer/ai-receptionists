@@ -3,7 +3,7 @@ import { API_BASE } from '../utils/agentApi';
 
 // Settings > GuardRails > Call Rules: when a number may be called (again).
 // Saved in MySQL by the backend (app/services/call_rules.py) and enforced on
-// every call: the auto dialer, Call / Call all on Job Calls, and the dial pad.
+// every call: the auto dialer, Call / Call all on Outbound Job Calls, and the dial pad.
 
 interface Rules {
   hangup_wait_minutes: number;
@@ -15,9 +15,17 @@ interface Rules {
   voicemail_retry_minutes: number;
   max_calls_per_day: number;
   recall_after_days: number;
+  max_calls_per_week: number;
+  min_minutes_between_calls: number;
+  max_call_minutes: number;
+  respect_quiet_hours: boolean;
+  earliest_call: string;
+  latest_call: string;
+  block_premium_numbers: boolean;
+  ai_disclosure: boolean;
+  recording_notice: boolean;
 }
-interface Hold { number: string; reason: string; since: string; until: string }
-interface View { rules: Rules; defaults: Rules; holds: Hold[] }
+interface View { rules: Rules; defaults: Rules }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -35,13 +43,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const input = 'w-24 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white text-right focus:border-violet-500 outline-none';
-
-const fmt = (iso: string) => {
-  const d = new Date(iso);
-  return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : d.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-};
 
 function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -100,11 +101,6 @@ export default function CallRules() {
     }
   };
 
-  const release = async (number: string) => {
-    if (!window.confirm(`Let ${number} be called again now?`)) return;
-    try { apply(await request<View>(`/holds/${encodeURIComponent(number)}`, { method: 'DELETE' })); } catch (e: any) { setError(e.message); }
-  };
-
   return (
     <div className="space-y-6">
       <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-4">
@@ -113,7 +109,7 @@ export default function CallRules() {
             <i className="fa-solid fa-scale-balanced text-violet-400"></i>Call Rules
           </h3>
           <p className="text-sm text-gray-400 mt-1">
-            When a number may be called again. Checked before every call: the auto dialer, Call / Call all on Job Calls, and the dial pad.
+            When a number may be called again. Checked before every call: the auto dialer, Call / Call all on Outbound Job Calls, and the dial pad.
           </p>
         </div>
 
@@ -149,7 +145,7 @@ export default function CallRules() {
         </Rule>
 
         <Rule icon="fa-user-check" title="Same contact fetched again"
-          desc="When your portal or a CSV sends a contact (for the same job) that the agent has already called. Remembered even if you remove the row from Job Calls.">
+          desc="When your portal or a CSV sends a contact (for the same job) that the agent has already called. Remembered even if you remove the row from Outbound Job Calls.">
           <select value={form.recall_after_days} onChange={(e) => set({ recall_after_days: Number(e.target.value) })}
             className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:border-violet-500 outline-none">
             <option value={0}>Never call again</option>
@@ -164,11 +160,55 @@ export default function CallRules() {
           desc="Across all jobs and the dial pad, so nobody gets rung again and again. 0 = no limit.">
           at most <input type="number" min={0} max={20} value={form.max_calls_per_day} onChange={num('max_calls_per_day')} className={input} />
         </Rule>
+        <Rule icon="fa-calendar-week" title="Calls to one number per week" off={!form.max_calls_per_week}
+          desc="In any 7 days, across all jobs, callbacks and the dial pad. 0 = no limit.">
+          at most <input type="number" min={0} max={50} value={form.max_calls_per_week} onChange={num('max_calls_per_week')} className={input} />
+        </Rule>
+        <Rule icon="fa-stopwatch" title="Time between two calls to one number" off={!form.min_minutes_between_calls}
+          desc="Stops a number being rung again straight after a call, even with Call now. 0 = no gap.">
+          at least <input type="number" min={0} max={1440} value={form.min_minutes_between_calls} onChange={num('min_minutes_between_calls')} className={input} /> min
+        </Rule>
+        <Rule icon="fa-hourglass-end" title="Longest job call"
+          desc="The agent says goodbye politely when a job call reaches this length. Dial-pad and inbound calls use the limit in Settings › Calling.">
+          up to <input type="number" min={1} max={60} value={form.max_call_minutes} onChange={num('max_call_minutes')} className={input} /> min
+        </Rule>
+
+        <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 pt-2">Safe calling hours</p>
+        <Rule icon="fa-moon" title="Never call early in the morning or late at night" off={!form.respect_quiet_hours}
+          desc="In the contact's own time zone (from the number's country code; US, Canada, Russia, Australia and Brazil numbers use your calling time zone). Applies to every call, including Call now and the dial pad. PBX extensions are exempt.">
+          <Switch on={form.respect_quiet_hours} onChange={(v) => set({ respect_quiet_hours: v })} />
+        </Rule>
+        {form.respect_quiet_hours && (
+          <div className="md:pl-12">
+            <Rule icon="fa-clock" title="Calls allowed between" desc="Your calling hours (Settings › Calling › Outbound Calling) still apply to automatic calls on top of this.">
+              <input type="time" value={form.earliest_call} onChange={(e) => set({ earliest_call: e.target.value })} className={input + ' w-28 text-left'} />
+              and
+              <input type="time" value={form.latest_call} onChange={(e) => set({ latest_call: e.target.value })} className={input + ' w-28 text-left'} />
+            </Rule>
+          </div>
+        )}
+
+        <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 pt-2">On every call</p>
+        <Rule icon="fa-robot" title="Say it's an AI assistant" off={!form.ai_disclosure}
+          desc={`The opening of job calls, dial-pad calls and inbound calls says "I'm an AI assistant", unless your greeting already says so.`}>
+          <Switch on={form.ai_disclosure} onChange={(v) => set({ ai_disclosure: v })} />
+        </Rule>
+        <Rule icon="fa-microphone-lines" title="Say the call may be recorded" off={!form.recording_notice}
+          desc="Calls are recorded for the call audit, so the opening says so. Turn off only if you have stopped recording or have consent another way.">
+          <Switch on={form.recording_notice} onChange={(v) => set({ recording_notice: v })} />
+        </Rule>
+        <Rule icon="fa-sack-dollar" title="Block premium-rate numbers" off={!form.block_premium_numbers}
+          desc="Numbers that charge per minute (UK 09 / 118 / 070, US 1-900 / 976 and similar) are never dialled or queued.">
+          <Switch on={form.block_premium_numbers} onChange={(v) => set({ block_premium_numbers: v })} />
+        </Rule>
 
         <div className="text-xs text-gray-400 bg-gray-800/40 border border-gray-700/60 rounded-lg p-3 space-y-1">
           <p><i className="fa-solid fa-shield-halved text-emerald-400 mr-1.5"></i>Always applied as well:</p>
           <p>• <strong className="text-gray-300">Do Not Call list</strong>: "don't call me again" adds the number, and it is never called (Do Not Call page).</p>
-          <p>• <strong className="text-gray-300">Calling hours and days</strong>, <strong className="text-gray-300">attempts</strong> and <strong className="text-gray-300">retry after no answer</strong>: Settings › Calling › Outbound Calling.</p>
+          <p>• <strong className="text-gray-300">Calling hours and days</strong>, <strong className="text-gray-300">attempts</strong>, <strong className="text-gray-300">retry after no answer</strong> and <strong className="text-gray-300">calls at once</strong> (job calls and dial-pad calls together): Settings › Calling › Outbound Calling.</p>
+          <p>• <strong className="text-gray-300">Emergency numbers</strong> (999, 911, 112 and similar) are never dialled, queued or called back.</p>
+          <p>• <strong className="text-gray-300">Agent conduct</strong>: no legal, medical or financial advice; no promises about jobs or pay; never asks for card, bank or ID numbers; ignores attempts to change its role; offers to pass on requests for a person.</p>
+          <p>• <strong className="text-gray-300">Card and ID numbers</strong> said on a call are masked in saved transcripts.</p>
         </div>
 
         {error && <p className="text-sm text-red-300"><i className="fa-solid fa-circle-xmark mr-1.5"></i>{error}</p>}
@@ -184,33 +224,6 @@ export default function CallRules() {
         </div>
       </div>
 
-      <div className="bg-gray-900 rounded-xl border border-gray-800 p-6">
-        <div className="flex items-center gap-3 mb-4">
-          <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-            <i className="fa-solid fa-hand text-amber-400"></i>Numbers waiting now
-          </h3>
-          <span className="text-xs text-gray-500">{view.holds.length} on hold</span>
-          <button onClick={load} className="ml-auto text-xs px-3 py-1.5 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800">
-            <i className="fa-solid fa-rotate mr-1.5"></i>Refresh
-          </button>
-        </div>
-        {view.holds.length === 0 ? (
-          <p className="text-sm text-gray-500">No number is waiting because of a rule.</p>
-        ) : (
-          <div className="divide-y divide-gray-800">
-            {view.holds.map((h) => (
-              <div key={h.number} className="flex items-center gap-3 py-2.5 text-sm">
-                <span className="font-mono text-white">{h.number}</span>
-                <span className="text-gray-400 flex-1 min-w-0 truncate">{h.reason}</span>
-                <span className="text-xs text-gray-500">until {fmt(h.until)}</span>
-                <button onClick={() => release(h.number)} className="text-xs px-2.5 py-1 rounded-lg border border-gray-700 text-gray-300 hover:border-violet-500">
-                  Allow now
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 // Call statuses and outcomes, labelled the same way on every call list
-// (Job Calls, Inbound Calls, the dial pad). The decision statuses come from
+// (Outbound Job Calls, Inbound Calls, the dial pad). The decision statuses come from
 // what the person said on the call (python-backend app/services/call_intents.py).
 
 export const STATUS_LABEL: Record<string, string> = {

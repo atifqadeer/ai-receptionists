@@ -3,7 +3,7 @@ import { followUpsApi, FollowUp } from '../utils/outboundApi';
 
 // Follow-ups: callback and meeting requests from chat and every kind of
 // call. Dial-pad callbacks and voicemails are dialled again by the agent
-// ("Agent will call"); job-call callbacks are re-queued on Job Calls; chat
+// ("Agent will call"); job-call callbacks are re-queued on Outbound Job Calls; chat
 // callbacks and all meetings are for the team ("For the team").
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -79,8 +79,8 @@ export default function FollowUpsList() {
   const field = 'bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:border-violet-500 outline-none';
 
   return (
-    <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
-      <div className="p-6 pb-4 flex items-start gap-3">
+    <div data-tour="list-root" className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
+      <div data-tour="list-intro" className="p-6 pb-4 flex items-start gap-3">
         <div className="w-10 h-10 rounded-lg bg-sky-500/20 flex items-center justify-center shrink-0"><i className="fa-solid fa-calendar-check text-sky-300"></i></div>
         <div className="flex-1">
           <h3 className="text-lg font-semibold text-white">
@@ -90,12 +90,12 @@ export default function FollowUpsList() {
           <p className="text-sm text-gray-400">
             Callback and meeting requests from website chat and every kind of call. Dial-pad callbacks and answering machines
             are called again by the agent at the time asked for (within calling hours, up to the Call Rules limit); job-call
-            callbacks are re-queued on Job Calls. Meetings and chat callbacks are for your team to arrange.
+            callbacks are re-queued on Outbound Job Calls. Meetings and chat callbacks are for your team to arrange.
           </p>
         </div>
       </div>
 
-      <div className="px-4 pb-4 border-b border-gray-800 flex flex-col md:flex-row md:items-center gap-3">
+      <div data-tour="list-filters" className="px-4 pb-4 border-b border-gray-800 flex flex-col md:flex-row md:items-center gap-3">
         <div className="relative flex-1">
           <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-500"></i>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, number, email, job or what they said"

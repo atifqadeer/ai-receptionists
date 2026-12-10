@@ -81,6 +81,11 @@ export interface InboundCall {
   ended_by?: 'agent' | 'caller';
   error: string | null;
   transcript: Array<{ role: 'agent' | 'caller'; text: string; interrupted?: boolean; unclear?: boolean }>;
+  /** Make Outbound Call: the Outbound Agent making the call (none: Agent Setup's name). */
+  agent_id?: string | null;
+  agent_name?: string | null;
+  /** Live-agent transfer: put through, a callback when all were busy, or why it couldn't. */
+  transfer?: { status: 'transferred' | 'callback' | 'callback_declined' | 'failed'; label?: string; when?: string; reason?: string } | null;
 }
 
 export interface InboundStats {
@@ -124,6 +129,12 @@ export interface OutboundCall {
   outcome: string | null;
   callback_when?: string;
   send_details?: boolean;
+  /** The Outbound Agent chosen for this call (none: the agents take turns). */
+  assigned_agent_id?: string | null;
+  /** The Outbound Agent that made the last attempt. */
+  agent_name?: string | null;
+  /** Live-agent transfer: put through, or a callback when every extension was busy. */
+  transfer?: { status: 'requested' | 'transferred' | 'callback' | 'callback_declined'; label?: string; when?: string; reason?: string } | null;
   attempts: number;
   next_attempt_at: string | null;
   error: string | null;
@@ -167,6 +178,23 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+/** An Outbound Agent to choose on Outbound Job Calls and the dial pad. */
+export interface AgentChoice {
+  id: string;
+  name: string;
+  /** The default agent (Settings › Agent › Agents Setup): always there. */
+  is_default?: boolean;
+  /** Why it can't call now ("" = it can). */
+  unavailable: string;
+  extensions: number;
+  free_extensions: number;
+  extension_list: Array<{ id: string; label: string; target: string; unavailable: string }>;
+}
+
+export const agentsApi = {
+  choices: () => call<{ agents: AgentChoice[] }>('/api/outbound-agents/choices'),
+};
+
 export const telephonyApi = {
   get: () => call<TelephonySettings>('/api/telephony/settings'),
   save: (s: Partial<TelephonySettings>) => call<TelephonySettings>('/api/telephony/settings', { method: 'PUT', body: JSON.stringify(s) }),
@@ -176,11 +204,14 @@ export const telephonyApi = {
   inboundCall: (id: string) => call<InboundCallDetail>(`/api/telephony/inbound/calls/${id}`),
   deleteInboundCall: (id: string) => call(`/api/telephony/inbound/calls/${id}`, { method: 'DELETE' }),
   inboundRecordingUrl: (id: string) => withToken(`${API_BASE}/api/telephony/inbound/calls/${id}/recording`),
-  // Make a Call dial pad: the agent phones a number over the SIP Account.
+  // Make Outbound Call dial pad: the agent phones a number over the SIP Account.
   dialed: () => call<{ calls: InboundCall[] }>('/api/telephony/dialed'),
-  dial: (number: string, name = '', opening = '') => call<{ id: string }>('/api/telephony/dial', { method: 'POST', body: JSON.stringify({ number, name, opening }) }),
+  dial: (number: string, name = '', opening = '', agentId = '') => call<{ id: string }>('/api/telephony/dial', { method: 'POST', body: JSON.stringify({ number, name, opening, agent_id: agentId }) }),
   dialOpening: () => call<{ opening: string }>('/api/telephony/dial/opening'),
   hangup: (id: string) => call(`/api/telephony/dialed/${id}/hangup`, { method: 'POST' }),
+  /** Put a live dial-pad call through to a live agent: an extension id, a typed extension/number, or {} for the next free one. */
+  transfer: (id: string, to: { ext_id?: string; target?: string }) =>
+    call<{ ok: boolean; to: string }>(`/api/telephony/dialed/${id}/transfer`, { method: 'POST', body: JSON.stringify(to) }),
   clearDialed: () => call('/api/telephony/dialed', { method: 'DELETE' }),
 };
 
@@ -317,8 +348,9 @@ export const outboundApi = {
     return call<{ added: number; skipped: any[]; rejected: Array<{ row: number; reason: string; name: string }> }>(
       '/api/outbound/upload-csv', { method: 'POST', body: form });
   },
-  dial: (id: string) => call<OutboundCall>(`/api/outbound/calls/${id}/dial`, { method: 'POST' }),
-  dialAll: () => call<{ requested: number }>('/api/outbound/dial-all', { method: 'POST' }),
+  /** agentId: the Outbound Agent to make the call; '' = the agents take turns. */
+  dial: (id: string, agentId = '') => call<OutboundCall>(`/api/outbound/calls/${id}/dial`, { method: 'POST', body: JSON.stringify({ agent_id: agentId }) }),
+  dialAll: (agentId = '') => call<{ requested: number }>('/api/outbound/dial-all', { method: 'POST', body: JSON.stringify({ agent_id: agentId }) }),
   cancel: (id: string) => call<OutboundCall>(`/api/outbound/calls/${id}/cancel`, { method: 'POST' }),
   remove: (id: string) => call(`/api/outbound/calls/${id}`, { method: 'DELETE' }),
   removeMany: (ids: string[]) => call<{ removed: number; kept_in_progress: number }>('/api/outbound/calls/delete', { method: 'POST', body: JSON.stringify({ ids }) }),

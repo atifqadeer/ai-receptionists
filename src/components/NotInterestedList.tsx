@@ -68,8 +68,8 @@ export default function NotInterestedList({ onDncChange }: { onDncChange?: () =>
   const heldCount = (entries || []).filter(isHeld).length;
 
   return (
-    <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
-      <div className="p-6 pb-4 flex items-start gap-3">
+    <div data-tour="list-root" className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
+      <div data-tour="list-intro" className="p-6 pb-4 flex items-start gap-3">
         <div className="w-10 h-10 rounded-lg bg-slate-500/20 flex items-center justify-center shrink-0"><i className="fa-solid fa-thumbs-down text-slate-300"></i></div>
         <div className="flex-1">
           <h3 className="text-lg font-semibold text-white">
@@ -83,7 +83,7 @@ export default function NotInterestedList({ onDncChange }: { onDncChange?: () =>
         </div>
       </div>
 
-      <div className="px-4 pb-4 border-b border-gray-800 flex flex-col md:flex-row md:items-center gap-3">
+      <div data-tour="list-filters" className="px-4 pb-4 border-b border-gray-800 flex flex-col md:flex-row md:items-center gap-3">
         <div className="relative flex-1">
           <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-500"></i>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search number, name, job or what they said"

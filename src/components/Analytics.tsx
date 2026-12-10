@@ -168,7 +168,7 @@ export default function Analytics() {
   return (
     <div className="space-y-6">
       {/* Period */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
+      <div data-tour="an-period" className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex gap-2 flex-wrap">
           {PERIODS.map((p) => (
             <button key={p.id} onClick={() => setPeriod(p.id)}
@@ -185,7 +185,7 @@ export default function Analytics() {
             </span>
           )}
         </div>
-        <a href={withToken(`${API_BASE}/api/analytics/calls.csv?period=${period}`)} download
+        <a data-tour="an-export" href={withToken(`${API_BASE}/api/analytics/calls.csv?period=${period}`)} download
           className="px-4 py-2 rounded-lg border border-gray-700 text-sm text-gray-300 hover:bg-gray-800 transition-all flex items-center gap-2">
           <i className="fa-solid fa-download"></i>Export calls (CSV)
         </a>
@@ -196,7 +196,7 @@ export default function Analytics() {
 
       {data && s && f && ch && (<>
         {/* Summary */}
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div data-tour="an-summary" className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
           {[
             { label: 'Calls', value: s.calls.toLocaleString(), delta: <Delta now={s.calls} before={p?.calls} /> },
             { label: 'Answered', value: s.answer_rate == null ? '—' : `${s.answer_rate}%`, note: `${s.answered} of ${s.calls}`, delta: <Delta now={s.answer_rate} before={p?.answer_rate} unit="pts" /> },
@@ -218,7 +218,7 @@ export default function Analytics() {
         {p && <p className="text-[11px] text-gray-500 -mt-3">Arrows compare with the {PREV_LABEL[data.period]}.</p>}
 
         {/* Activity over time + how calls ended */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div data-tour="an-trend" className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <Card title={data.period === '24h' ? 'Last 24 hours, by hour' : 'Calls over time'} icon="fa-chart-column" className="lg:col-span-2">
             {s.calls === 0 && ch.conversations === 0 ? <p className="text-sm text-gray-500">No calls or chats in this period.</p> : (<>
               <StackedBars data={data.trend.map((t) => ({ ...t, name: t.label }))}
@@ -342,7 +342,7 @@ export default function Analytics() {
         </Card>
 
         {/* Call log */}
-        <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
+        <div data-tour="an-log" className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
           <div className="p-5 border-b border-gray-800 flex items-center gap-3 flex-wrap">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2"><i className="fa-solid fa-list text-violet-400"></i>Call log</h3>
             <span className="text-xs text-gray-500">{log.length} of {data.log.length}</span>

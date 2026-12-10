@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import { useAgentChoicesState, describe } from './AgentPicker';
 import { telephonyApi, InboundCall } from '../utils/outboundApi';
 import { STATUS_LABEL, STATUS_TEXT } from '../utils/callStatus';
 
-// Make a Call > start screen: a phone dial pad. "Call" makes the AI agent
+// Make Outbound Call > start screen: a phone dial pad. "Call" makes the AI agent
 // phone the number over the SIP Account (a real call, logged below with
 // its transcript); "Test in browser" talks to the agent with your mic.
 
@@ -51,6 +52,13 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
   // are filled in). Blank: the backend's default outbound opening.
   const [opening, setOpening] = useLocalStorage('dial-opening', '');
   const [defaultOpening, setDefaultOpening] = useState('');
+  // Which Outbound Agent calls: its name, and its live-agent extensions when
+  // the person asks for someone ('' = the name from Agent Setup).
+  const { agents, error: agentsError } = useAgentChoicesState();
+  const [agentId, setAgentId] = useLocalStorage('dial-agent', '');
+  // The chosen agent, else the default agent from Agents Setup.
+  const pickedAgent = agents?.find((a) => a.id === agentId) ?? agents?.find((a) => a.is_default);
+  const caller = pickedAgent?.name || agentName;
   const [editOpening, setEditOpening] = useState(false);
   const [calls, setCalls] = useState<InboundCall[]>([]);
   const [sip, setSip] = useState<{ ok: boolean; text: string } | null>(null);
@@ -85,7 +93,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
   useEffect(() => { telephonyApi.dialOpening().then((r) => setDefaultOpening(r.opening)).catch(() => {}); }, []);
 
   const fill = (t: string) => t.replace(/\{name\}/g, (name.trim().split(/\s+/)[0] || ''))
-    .replace(/\{agent\}/g, agentName).replace(/\{company\}/g, companyName)
+    .replace(/\{agent\}/g, caller).replace(/\{company\}/g, companyName)
     .replace(/\s{2,}/g, ' ').replace(/\s+([,.!?])/g, '$1').trim();
 
   // Call timer.
@@ -118,7 +126,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
     setBusy(true);
     setError('');
     try {
-      await telephonyApi.dial(to, who, opening.trim());
+      await telephonyApi.dial(to, who, opening.trim(), pickedAgent?.id || '');
       const r = await telephonyApi.dialed();
       setCalls(r.calls);
     } catch (e: any) {
@@ -137,12 +145,34 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
       telephonyApi.dialed().then((r) => setCalls(r.calls)).catch(() => {}));
   };
 
+  // Transfer the live call to a live agent: 'next' = the next free extension
+  // of the call's agent, an extension id, or 'other' (type an extension / number).
+  const [transferTo, setTransferTo] = useState('');
+  const [otherTarget, setOtherTarget] = useState('');
+  const [transferNote, setTransferNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [transferring, setTransferring] = useState(false);
+  const liveAgent = agents?.find((a) => a.id === live?.agent_id);
+  useEffect(() => { setTransferTo(''); setOtherTarget(''); setTransferNote(null); }, [live?.id]);
+  const transfer = async () => {
+    if (!live || !transferTo) return;
+    const to = transferTo === 'next' ? {} : transferTo === 'other' ? { target: otherTarget.trim() } : { ext_id: transferTo };
+    setTransferring(true);
+    try {
+      const r = await telephonyApi.transfer(live.id, to);
+      setTransferNote({ ok: true, text: `Putting them through to ${r.to}…` });
+    } catch (e: any) {
+      setTransferNote({ ok: false, text: e.message || 'Could not transfer the call' });
+    } finally {
+      setTransferring(false);
+    }
+  };
+
   const canCall = !!number && !!sip?.ok && !busy && !live;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
       {/* Dial pad */}
-      <div className="lg:col-span-2 bg-gray-900 rounded-2xl border border-gray-800 p-6 flex flex-col">
+      <div data-tour="call-dialpad" className="lg:col-span-2 bg-gray-900 rounded-2xl border border-gray-800 p-6 flex flex-col">
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
             <i className="fa-solid fa-grip text-violet-400"></i> Dial pad
@@ -199,14 +229,14 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
               <i className="fa-solid fa-phone-slash text-2xl"></i>
             </button>
           ) : (
-            <button onClick={() => dial()} disabled={!canCall} title={sip?.ok ? `${agentName} calls this number` : sip?.text}
+            <button onClick={() => dial()} disabled={!canCall} title={sip?.ok ? `${caller} calls this number` : sip?.text}
               className="w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/30 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none">
               <i className={`fa-solid ${busy ? 'fa-spinner fa-spin' : 'fa-phone'} text-2xl`}></i>
             </button>
           )}
         </div>
         <p className="text-xs text-gray-500 text-center mt-3">
-          {live ? 'A call is in progress' : `${agentName} calls the number and talks to whoever answers`}
+          {live ? 'A call is in progress' : `${caller} calls the number and talks to whoever answers`}
         </p>
 
         {error && <p className="mt-3 text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{error}</p>}
@@ -214,7 +244,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
 
         <div className="mt-auto pt-5">
           <div className="flex items-center gap-3 text-xs text-gray-600 mb-3"><div className="flex-1 h-px bg-gray-800"></div>or<div className="flex-1 h-px bg-gray-800"></div></div>
-          <button onClick={() => onBrowserCall(number, name)} disabled={!browserReady}
+          <button data-tour="call-browser" onClick={() => onBrowserCall(number, name)} disabled={!browserReady}
             className="w-full py-2.5 rounded-xl border border-violet-500/40 text-violet-200 text-sm hover:bg-violet-500/10 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2">
             <i className="fa-solid fa-microphone"></i> Test in browser with your microphone
           </button>
@@ -222,7 +252,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
       </div>
 
       {/* Right side: live call or agent, then recent calls */}
-      <div className="lg:col-span-3 space-y-6">
+      <div data-tour="call-side" className="lg:col-span-3 space-y-6">
         {live ? (
           <div className="bg-gray-900 rounded-2xl border border-emerald-500/30 overflow-hidden">
             <div className="p-5 flex items-center gap-4 bg-gradient-to-r from-emerald-600/10 to-teal-600/5 border-b border-gray-800">
@@ -237,14 +267,49 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                 <i className="fa-solid fa-phone-slash"></i> Hang up
               </button>
             </div>
+            {live.status === 'in_progress' && agents ? (
+              <div className="px-5 py-3 border-b border-gray-800 bg-gray-900/60 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-gray-400"><i className="fa-solid fa-right-left text-violet-300 mr-1.5"></i>Transfer to live agent</span>
+                  <select value={transferTo} onChange={(e) => setTransferTo(e.target.value)} disabled={transferring || !!live.transfer}
+                    className="bg-gray-800 border border-gray-700 rounded-lg px-2.5 py-1.5 text-sm text-white focus:border-violet-500 outline-none max-w-xs">
+                    <option value="">Choose who…</option>
+                    {liveAgent && liveAgent.extensions > 0 && (
+                      <option value="next">Next free extension of {liveAgent.name} ({liveAgent.free_extensions} free)</option>
+                    )}
+                    {(agents || []).filter((a) => a.extension_list.length > 0).map((a) => (
+                      <optgroup key={a.id} label={a.name}>
+                        {a.extension_list.map((e) => (
+                          <option key={e.id} value={e.id}>{e.label} ({e.target}){e.unavailable ? ` · ${e.unavailable}` : ''}</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                    <option value="other">Another extension or number…</option>
+                  </select>
+                  {transferTo === 'other' && (
+                    <input value={otherTarget} onChange={(e) => setOtherTarget(e.target.value)} placeholder="e.g. 205"
+                      className="bg-gray-800 border border-gray-700 rounded-lg px-2.5 py-1.5 text-sm text-white w-32 focus:border-violet-500 outline-none" />
+                  )}
+                  <button onClick={transfer} disabled={!transferTo || transferring || !!live.transfer || (transferTo === 'other' && !otherTarget.trim())}
+                    className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm disabled:opacity-40">
+                    <i className={`fa-solid ${transferring ? 'fa-spinner fa-spin' : 'fa-phone-flip'} mr-1.5`}></i>Transfer
+                  </button>
+                </div>
+                <p className="text-xs text-gray-500">
+                  {live.agent_name || agentName} tells them they're being put through. If that line is busy or doesn't answer, the agent's other extensions are tried;
+                  if all are busy, {live.agent_name || agentName} offers a callback.
+                </p>
+                {transferNote && <p className={`text-xs ${transferNote.ok ? 'text-emerald-300' : 'text-red-300'}`}>{transferNote.text}</p>}
+              </div>
+            ) : null}
             <div className="p-5 space-y-3 max-h-[420px] overflow-y-auto">
               {live.transcript.length === 0 && (
-                <p className="text-sm text-gray-500 text-center py-6">{live.status === 'in_progress' ? `${agentName} is about to speak…` : 'Waiting for the call to be answered…'}</p>
+                <p className="text-sm text-gray-500 text-center py-6">{live.status === 'in_progress' ? `${live.agent_name || agentName} is about to speak…` : 'Waiting for the call to be answered…'}</p>
               )}
               {live.transcript.map((m, i) => (
                 <div key={i} className={`flex ${m.role === 'agent' ? 'justify-start' : 'justify-end'}`}>
                   <div className={`max-w-[80%] px-4 py-2.5 rounded-2xl text-sm ${m.role === 'agent' ? 'bg-gray-800 border border-gray-700 text-white rounded-bl-md' : 'bg-violet-600 text-white rounded-br-md'}`}>
-                    <p className="text-[10px] uppercase tracking-wide opacity-60 mb-0.5">{m.role === 'agent' ? agentName : 'Them'}</p>
+                    <p className="text-[10px] uppercase tracking-wide opacity-60 mb-0.5">{m.role === 'agent' ? (live.agent_name || agentName) : 'Them'}</p>
                     {m.text}
                     {m.unclear && <span className="opacity-60"> (unclear)</span>}
                     {m.interrupted && <span className="opacity-60"> (interrupted)</span>}
@@ -260,10 +325,59 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
               <i className="fa-solid fa-robot text-white text-2xl"></i>
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-lg font-bold text-white">{agentName}</p>
+              <p className="text-lg font-bold text-white">{caller}</p>
               <p className="text-sm text-gray-300">{companyName} · {voice}</p>
-              <p className="text-xs text-gray-400 mt-1">Type or tap a number, then press the green button. The agent greets them and answers from your knowledge base.</p>
+              <p className="text-xs text-gray-400 mt-1">
+                Type or tap a number, then press the green button. The agent greets them and answers from your knowledge base.
+                {pickedAgent && pickedAgent.extensions > 0 && ` If they say they're interested (when that's switched on for ${pickedAgent.name}) or ask to speak to someone, they are put through to ${pickedAgent.name}'s extensions.`}
+              </p>
             </div>
+          </div>
+        )}
+
+        {!live && (
+          <div data-tour="call-agents" className="bg-gray-900 rounded-2xl border border-gray-800 p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2"><i className="fa-solid fa-users text-violet-400"></i> Choose the agent</h3>
+              <span className="text-xs text-gray-500">Create agents in Settings › Agent › Agents Setup</span>
+            </div>
+            {agents === null && !agentsError && (
+              <p className="text-sm text-gray-500"><i className="fa-solid fa-spinner fa-spin mr-2"></i>Loading your agents…</p>
+            )}
+            {agentsError && (
+              <p className="text-sm text-amber-300 mb-3">
+                <i className="fa-solid fa-triangle-exclamation mr-1.5"></i>Your agents couldn't be loaded ({agentsError}).
+                If you've just updated the app, restart the backend (start-app.bat).
+              </p>
+            )}
+            {agents !== null && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {agents.map((a) => ({ id: a.id, name: a.name, note: describe(a), off: !!a.unavailable, sub: a.is_default ? 'Default' : '' })).map((a) => {
+                  const on = pickedAgent?.id === a.id;
+                  return (
+                    <button key={a.id || 'default'} type="button" onClick={() => setAgentId(a.id)} aria-pressed={on}
+                      title={a.off ? `${a.name} ${a.note}` : `${a.name} makes the call`}
+                      className={`flex items-center gap-3 p-3 rounded-xl border text-left transition-all ${on
+                        ? 'border-violet-500 bg-violet-600/15 ring-1 ring-violet-500/40'
+                        : 'border-gray-700 bg-gray-800/40 hover:border-gray-600'}`}>
+                      <div className={`w-10 h-10 rounded-full flex items-center justify-center font-semibold shrink-0 ${on ? 'bg-violet-500 text-white' : 'bg-violet-500/15 text-violet-300'}`}>
+                        {(a.name || '?').charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-white truncate">{a.name}{a.sub && <span className="text-xs text-gray-500 font-normal"> · {a.sub}</span>}</p>
+                        <p className={`text-xs truncate ${a.off ? 'text-amber-300' : 'text-gray-400'}`}>{a.note}</p>
+                      </div>
+                      {on && <i className="fa-solid fa-circle-check text-violet-300"></i>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {agents !== null && agents.length === 0 && !agentsError && (
+              <p className="text-xs text-gray-500 mt-3">
+                No agents yet. Restart the backend: it creates the default agent, and agents you add in Settings › Agent › Agents Setup appear here.
+              </p>
+            )}
           </div>
         )}
 
@@ -282,12 +396,12 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
               <>
                 <textarea value={opening} onChange={(e) => setOpening(e.target.value)} rows={3} maxLength={600}
                   className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-violet-500" />
-                <p className="text-xs text-gray-500 mt-1">{'{name}'} = first name from the Name field, {'{agent}'} = {agentName}, {'{company}'} = {companyName}. End with a question they can answer.</p>
+                <p className="text-xs text-gray-500 mt-1">{'{name}'} = first name from the Name field, {'{agent}'} = {caller}, {'{company}'} = {companyName}. End with a question they can answer.</p>
               </>
             ) : (
               <p className="text-sm text-gray-300 italic">“{fill(opening || defaultOpening || '…')}”</p>
             )}
-            <p className="text-xs text-gray-500 mt-2">What {agentName} says first on calls from the dial pad. Inbound calls keep the greeting from Settings › Agent.</p>
+            <p className="text-xs text-gray-500 mt-2">What {caller} says first on calls from the dial pad. Inbound calls keep the greeting from Settings › Agent.</p>
           </div>
         )}
 
@@ -328,10 +442,14 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                     {open === c.id && (
                       <div className="px-5 pb-4 pl-[4.25rem] space-y-1.5 text-xs">
                         {c.error && <p className="text-red-300">{c.error}</p>}
+                        {c.transfer?.status === "transferred" && <p className="text-emerald-300"><i className="fa-solid fa-right-left mr-1"></i>Put through to {c.transfer.label}</p>}
+                        {c.transfer?.status === "callback" && <p className="text-sky-300" title={c.transfer.reason}><i className="fa-solid fa-phone-volume mr-1"></i>All live agents busy: callback {c.transfer.when || "office hours"} (Follow-ups)</p>}
+                        {c.transfer?.status === "callback_declined" && <p className="text-gray-400" title={c.transfer.reason}>All live agents busy: no callback wanted</p>}
+                        {c.transfer?.status === "failed" && <p className="text-red-300">Transfer failed: {c.transfer.reason}</p>}
                         {c.transcript.length === 0 && !c.error && <p className="text-gray-500">No conversation.</p>}
                         {c.transcript.map((m, i) => (
                           <p key={i} className={m.role === 'agent' ? 'text-violet-200' : 'text-gray-200'}>
-                            <strong>{m.role === 'agent' ? agentName : 'Them'}:</strong> {m.text}
+                            <strong>{m.role === 'agent' ? (c.agent_name || agentName) : 'Them'}:</strong> {m.text}
                           </p>
                         ))}
                         {c.answered_at && (

@@ -64,7 +64,7 @@ export default function SetupForm({ section }: { section?: string } = {}) {
     setKnowledge((prev) => ({ ...prev, documents: (prev.documents ?? []).filter((d) => d.name !== name) }));
 
   const tabs = [
-    { id: 'identity', label: 'Identity & Voice', icon: 'fa-id-badge' },
+    { id: 'identity', label: 'Voice', icon: 'fa-microphone' },
     { id: 'behavior', label: 'Behavior & Scripts', icon: 'fa-comments' },
     { id: 'knowledge', label: 'Knowledge Base', icon: 'fa-book' },
     { id: 'provider', label: 'SIP / VoIP Account', icon: 'fa-server', voip: true },
@@ -115,51 +115,8 @@ export default function SetupForm({ section }: { section?: string } = {}) {
 
       {/* Identity Tab */}
       {activeTab === 'identity' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-          <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
-            <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-              <i className="fa-solid fa-id-badge text-violet-400"></i>
-              Agent Identity
-            </h3>
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-1.5">Agent Name</label>
-              <input
-                type="text"
-                value={identity.agentName}
-                onChange={(e) => setIdentity({ ...identity, agentName: e.target.value })}
-                className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2.5 text-sm text-white focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-1.5">Company Name</label>
-              <input
-                type="text"
-                value={identity.companyName}
-                onChange={(e) => setIdentity({ ...identity, companyName: e.target.value })}
-                className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2.5 text-sm text-white focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-1.5">Primary Language</label>
-              <select
-                value={identity.language}
-                onChange={(e) => setIdentity({ ...identity, language: e.target.value })}
-                className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2.5 text-sm text-white focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none"
-              >
-                <option>English</option>
-                <option>Spanish</option>
-                <option>French</option>
-                <option>German</option>
-                <option>Chinese</option>
-                <option>Japanese</option>
-                <option>Portuguese</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="lg:col-span-2">
-            <LiveVoiceSettings agentName={identity.agentName} companyName={identity.companyName} />
-          </div>
+        <div>
+          <LiveVoiceSettings agentName={identity.agentName} companyName={identity.companyName} />
         </div>
       )}
 
