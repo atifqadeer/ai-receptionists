@@ -96,6 +96,37 @@ _lock = threading.Lock()
 
 # ---- settings ----
 
+# ---- Settings > Calling > Call Parameters ----
+
+BEHAVIOR_DEFAULTS = {"silence_timeout": 8, "allow_interrupts": True}
+SILENCE_RANGE = (3, 30)
+_behavior_cache: dict = {"at": 0.0, "value": None}
+
+
+def agent_behavior() -> dict:
+    """{"silence_timeout": seconds, "allow_interrupts": bool} from Agent
+    Setup (the saved agent config), for phone calls. Cached for 3 s."""
+    import time
+    if _behavior_cache["value"] is not None and time.time() - _behavior_cache["at"] < 3.0:
+        return _behavior_cache["value"]
+    try:
+        cfg = store.get_doc("agent_config") or {}
+    except Exception as e:
+        logger.warning(f"Agent config unavailable ({e}); default call parameters used")
+        cfg = {}
+    try:
+        silence = int(float(cfg.get("silence_timeout", BEHAVIOR_DEFAULTS["silence_timeout"])))
+    except (TypeError, ValueError):
+        silence = BEHAVIOR_DEFAULTS["silence_timeout"]
+    allow = cfg.get("allow_interrupts", True)
+    if isinstance(allow, str):
+        allow = allow.strip().lower() not in ("false", "0", "no", "off")
+    value = {"silence_timeout": max(SILENCE_RANGE[0], min(SILENCE_RANGE[1], silence)),
+             "allow_interrupts": bool(allow)}
+    _behavior_cache.update(at=time.time(), value=value)
+    return value
+
+
 def get() -> dict:
     return {**DEFAULTS, **(store.get_doc(_DOC) or {})}
 

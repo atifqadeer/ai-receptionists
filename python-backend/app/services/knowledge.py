@@ -119,6 +119,11 @@ def _clean(line: str) -> str:
 # the AI model; it is not an answer to read out to a caller.
 _INSTRUCTION = re.compile(r"\b(ai agent|ai assistant|the assistant|recruitment assistant|you are the|agent must|must never|must not)\b", re.I)
 _INSTRUCTION_DOC = re.compile(r"\b(ai agent|agent rules|behaviou?r|instructions?|prompt|data collection)\b", re.I)
+# Checklists for the recruiter or the agent ("Candidate Screening Questions",
+# "Candidate Information Required", "Nurse-Specific Fields"): never an answer
+# to a caller's question (they read out every question of a role at once).
+_INTERNAL_HEADING = re.compile(r"screening (questions?|rules|completion)|information required|"
+                               r"(specific|candidate) fields|data collection", re.I)
 
 
 def _doc_title(text: str, name: str) -> str:
@@ -235,7 +240,9 @@ def parse_document(text: str, name: str = "") -> tuple:
         u.order = n
         own = u.answer if u.kind == "qa" else " ".join(x for x in [u.heading] + u.items if isinstance(x, str))
         in_notes = u.parent is not None and u.parent.heading.lower().startswith("important note")
-        u.instruction = instruction_doc or in_notes or bool(_INSTRUCTION.search(own))
+        heading = u.heading if u.kind == "section" else (u.parent.heading if u.parent is not None else "")
+        internal = bool(heading) and bool(_INTERNAL_HEADING.search(heading))
+        u.instruction = instruction_doc or in_notes or internal or bool(_INSTRUCTION.search(own))
     return title, units
 
 
@@ -294,10 +301,13 @@ class KnowledgeBase:
         # sources: list of (name, text); the Company Knowledge text first.
         self.company_name = company_name or ""
         self.docs = []      # (name, title, units)
+        self.texts = []     # (name, title, text, written for the agent)
         self.units = []
         for name, text in sources:
             title, units = parse_document(text, name)
             self.docs.append((name, title, units))
+            self.texts.append((name, title, text,
+                               bool(_INSTRUCTION_DOC.search(title or "") or _INSTRUCTION_DOC.search(name or ""))))
             self.units.extend(units)
         n = max(1, len(self.units))
         df: dict = {}
@@ -396,8 +406,32 @@ class KnowledgeBase:
         strings = [x for x in intro.items if isinstance(x, str)]
         return strings[0] if strings else None
 
+    def texts_for(self, topic: Optional[str] = None, guidelines: bool = True) -> list:
+        """(name, text) of the documents for a call about `topic` (a job
+        title): the company documents and that role's own document, without
+        the other roles' documents. guidelines=False also leaves out the
+        documents written as instructions for the agent."""
+        role = self.find_role(topic) if topic else None
+        roles = set(self.roles()) if role else set()
+        return [(name, text) for name, title, text, rules in self.texts
+                if (guidelines or not rules) and not (title in roles and title != role)]
+
+    def guideline_names(self) -> set:
+        """Names of the documents written as instructions for the agent."""
+        return {name for name, _, _, rules in self.texts if rules}
+
     def screening_questions(self, title: str) -> list:
-        """The role's screening questions, asked one at a time."""
+        """The role's screening questions, asked one at a time: the ones in
+        Settings > Agent > Scripts > Screening questions when that role has
+        some (the same questions as on job calls), else the role document's
+        "Candidate Screening Questions"."""
+        try:
+            from app.services import screening
+            scripted = screening.role_for({"job_title": title})
+            if scripted:
+                return [q["ask"] for q in scripted["questions"]]
+        except Exception:
+            pass
         for _, t, units in self.docs:
             if t != title:
                 continue
@@ -481,12 +515,22 @@ class KnowledgeBase:
         q_asked = q
         if topic and not any(q & key_words(t) for t in self.titles):
             q = q | key_words(topic)
+        # Keep to one role: the one the question names, else the call's role
+        # (topic). A nurse call never answers from the Chef document.
+        role_docs = set(self.roles())
+        role = self.find_role(question) or (self.find_role(topic) if topic else None)
 
         best, best_key, best_matched = None, (0.0, 0.0), set()
         for u in self.units:
             # The untitled top of a document is searched through its lines:
             # for a plain-text knowledge box it is the whole text.
             if u.instruction or (u.kind == "section" and not u.heading):
+                continue
+            if role and u.doc in role_docs and u.doc != role:
+                continue
+            # An FAQ about another role ("Do Registered Managers need CQC
+            # experience?") is not an answer on a nurse call.
+            if role and u.kind == "qa" and self._qa_role(u) not in (None, role):
                 continue
             f = self._fields[id(u)]
             matched = q & (f["head"] | f["title"] | f["body"])
@@ -549,6 +593,12 @@ class KnowledgeBase:
             if intro is not None:
                 return self._answer(intro), intro
         return self._answer(best), best
+
+    def _qa_role(self, u: Unit) -> Optional[str]:
+        key = ("qa_role", id(u))
+        if key not in self._fields:
+            self._fields[key] = self.find_role(u.heading)
+        return self._fields[key]
 
     def _doc_intro(self, doc_title: str) -> Optional[Unit]:
         """The first prose section of a document (its description)."""

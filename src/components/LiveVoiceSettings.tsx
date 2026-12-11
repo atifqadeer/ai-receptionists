@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { voiceApi, VoiceSettings, LiveVoice, TtsProvider, SttProvider, Cloud, VoiceMode } from '../utils/voiceApi';
 
-// Settings > Calling > Call Voice. One card picks the whole voice stack:
+// Settings > Agent > Voice. One card picks the whole voice stack:
 // - Deepgram: Deepgram does everything on phone calls (Voice Agent API:
 //   Nova-3 hears, an LLM run by Deepgram thinks, Aura-2 speaks)
 // - Cartesia / ElevenLabs: that provider hears and speaks; the answers
@@ -76,6 +76,13 @@ function Segmented<T extends string>({ options, value, onChange }: {
       })}
     </div>
   );
+}
+
+function paceLabel(rate: number): string {
+  if (rate < 0.8) return 'slow';
+  if (rate < 0.98) return 'a little slower';
+  if (rate <= 1.02) return 'natural';
+  return 'faster';
 }
 
 function Result({ r }: { r?: { ok: boolean; message: string } }) {
@@ -408,24 +415,13 @@ export default function LiveVoiceSettings({ agentName, companyName }: { agentNam
         )}
 
         {ttsCloud === 'cartesia' && (
-          <div className="grid grid-cols-2 gap-3">
-            <label className="text-xs text-gray-400">Model
-              <select value={settings.cartesia.tts_model} onChange={(e) => save({ cartesia: { tts_model: e.target.value } })} className={selectCls}>
-                <option value="sonic-2">Sonic 2 (best quality)</option>
-                <option value="sonic-turbo">Sonic Turbo (lowest latency)</option>
-                <option value="sonic-3">Sonic 3</option>
-              </select>
-            </label>
-            <label className="text-xs text-gray-400">Speaking speed
-              <select value={settings.cartesia.speed} onChange={(e) => save({ cartesia: { speed: e.target.value } })} className={selectCls}>
-                <option value="slowest">Slowest</option>
-                <option value="slow">Slow</option>
-                <option value="normal">Normal</option>
-                <option value="fast">Fast</option>
-                <option value="fastest">Fastest</option>
-              </select>
-            </label>
-          </div>
+          <label className="block text-xs text-gray-400 max-w-xs">Model
+            <select value={settings.cartesia.tts_model} onChange={(e) => save({ cartesia: { tts_model: e.target.value } })} className={selectCls}>
+              <option value="sonic-2">Sonic 2 (best quality)</option>
+              <option value="sonic-turbo">Sonic Turbo (lowest latency)</option>
+              <option value="sonic-3">Sonic 3 (most natural)</option>
+            </select>
+          </label>
         )}
         {ttsCloud === 'elevenlabs' && (
           <label className="block text-xs text-gray-400 max-w-xs">Model
@@ -485,6 +481,46 @@ export default function LiveVoiceSettings({ agentName, companyName }: { agentNam
         {settings.tts_chosen === 'windows' && (
           <p className="text-xs text-gray-500">The agent uses the voices installed in Windows (and the browser's own voices in test calls). Choose a live voice for natural speech.</p>
         )}
+      </section>
+
+      {/* Pace: speaking speed and the pause before replying */}
+      <section className="space-y-3">
+        <h4 className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <i className="fa-solid fa-gauge-simple text-xs text-gray-500"></i>Pace
+        </h4>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="text-xs text-gray-400">
+            <span className="flex justify-between">
+              <span>Speaking speed</span>
+              <span className="text-gray-200">{settings.speaking_rate.toFixed(2)}× · {paceLabel(settings.speaking_rate)}</span>
+            </span>
+            <input type="range" min={0.7} max={1.2} step={0.05} value={settings.speaking_rate} aria-label="Speaking speed"
+              onChange={(e) => setSettings({ ...settings, speaking_rate: Number(e.target.value) })}
+              onMouseUp={(e) => save({ speaking_rate: Number((e.target as HTMLInputElement).value) }, 'Speaking speed saved')}
+              onTouchEnd={(e) => save({ speaking_rate: Number((e.target as HTMLInputElement).value) }, 'Speaking speed saved')}
+              onKeyUp={(e) => save({ speaking_rate: Number((e.target as HTMLInputElement).value) }, 'Speaking speed saved')}
+              className="mt-2 w-full accent-violet-500" />
+            <span className="flex justify-between text-[10px] text-gray-600"><span>Slower</span><span>Natural (1.0)</span><span>Faster</span></span>
+          </label>
+          <label className="text-xs text-gray-400">
+            <span className="flex justify-between">
+              <span>Pause before replying</span>
+              <span className="text-gray-200">{settings.reply_pause.toFixed(1)} s</span>
+            </span>
+            <input type="range" min={0.5} max={2.5} step={0.1} value={settings.reply_pause} aria-label="Pause before replying"
+              onChange={(e) => setSettings({ ...settings, reply_pause: Number(e.target.value) })}
+              onMouseUp={(e) => save({ reply_pause: Number((e.target as HTMLInputElement).value) }, 'Reply pause saved')}
+              onTouchEnd={(e) => save({ reply_pause: Number((e.target as HTMLInputElement).value) }, 'Reply pause saved')}
+              onKeyUp={(e) => save({ reply_pause: Number((e.target as HTMLInputElement).value) }, 'Reply pause saved')}
+              className="mt-2 w-full accent-violet-500" />
+            <span className="flex justify-between text-[10px] text-gray-600"><span>Quick</span><span>Relaxed</span></span>
+          </label>
+        </div>
+        <p className="text-xs text-gray-500 leading-relaxed">
+          The speed applies to every voice (Deepgram, Cartesia, ElevenLabs, Twilio/Vonage and the Windows voice). The pause is
+          how long the caller must be quiet before the agent answers: longer means fewer interruptions when callers stop to think.
+          Use a voice preview above to hear the speed.
+        </p>
       </section>
 
       {/* Speech-to-text */}

@@ -17,6 +17,7 @@ interface Extension {
 interface Agent {
   id?: string; name: string; enabled: boolean; daily_limit: number; busy_minutes: number; transfer_on_interest?: boolean;
   is_default?: boolean;
+  company_hours?: boolean;   // true: calls whenever the company calling hours allow (no hours of its own)
   hours_start: string; hours_end: string; days: number[]; extensions: Extension[];
 }
 interface Referral { enabled: boolean; amount: number; queue_calls: boolean; message?: string }
@@ -26,6 +27,7 @@ interface StatusAgent { id: string; name: string; used: number; limit: number; u
 interface View {
   agents: Agent[]; referral: Referral; voicemail?: Voicemail; status: StatusAgent[];
   defaults: { agent: Agent; extension: Extension };
+  company_window?: { hours_start: string; hours_end: string; days: number[] };
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -73,6 +75,47 @@ function Hours({ value, onChange }: { value: { hours_start: string; hours_end: s
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+const dayList = (days: number[]) => days.length === 7 ? 'every day'
+  : days.join() === '0,1,2,3,4' ? 'Mon–Fri' : days.map((d) => DAYS[d]).join(', ');
+
+// When this agent may call: the company calling hours (Settings › Calling ›
+// Outbound Calling), or narrower hours of its own inside them.
+function AgentHours({ agent, company, onChange }: {
+  agent: Agent; company?: View['company_window']; onChange: (p: Partial<Agent>) => void;
+}) {
+  const own = !agent.company_hours;
+  const companyText = company ? `${company.hours_start}–${company.hours_end}, ${dayList(company.days)}` : 'Settings › Calling › Outbound Calling';
+  const outside = own && company && (agent.hours_start < company.hours_start || agent.hours_end > company.hours_end ||
+    agent.days.some((d) => !company.days.includes(d)));
+  return (
+    <div className="rounded-lg border border-gray-700/60 bg-gray-900/40 p-3 space-y-2">
+      <label className={label}>When this agent calls</label>
+      <label className="flex items-start gap-2 text-sm text-gray-200 cursor-pointer">
+        <input type="radio" checked={!own} onChange={() => onChange({ company_hours: true })} className="accent-violet-500 mt-1" />
+        <span>Company calling hours <span className="text-gray-400">({companyText})</span>
+          <span className="block text-xs text-gray-500">Recommended. Change them once in Settings › Calling › Outbound Calling and every agent follows.
+            The Safe hours in the contact's local time (GuardRails › Call Rules) always apply as well.</span>
+        </span>
+      </label>
+      <label className="flex items-start gap-2 text-sm text-gray-200 cursor-pointer">
+        <input type="radio" checked={own} onChange={() => onChange({ company_hours: false })} className="accent-violet-500 mt-1" />
+        <span>Fewer hours for this agent only
+          <span className="block text-xs text-gray-500">e.g. mornings only. Job calls still never go out outside the company calling hours, whatever is set here.</span>
+        </span>
+      </label>
+      {own && (
+        <div className="pl-6 space-y-1">
+          <Hours value={agent} onChange={onChange} />
+          {outside && (
+            <p className="text-xs text-amber-300"><i className="fa-solid fa-triangle-exclamation mr-1"></i>
+              Part of these hours is outside the company calling hours ({companyText}): the agent won't call then.</p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -184,7 +227,7 @@ export default function OutboundAgents({ part = 'agents' }: { part?: 'agents' | 
                       )}
                     </p>
                     <p className="text-xs text-gray-400">
-                      {a.daily_limit ? `${a.daily_limit} calls a day` : 'No daily limit'} · {a.hours_start}–{a.hours_end} ·{' '}
+                      {a.daily_limit ? `${a.daily_limit} calls a day` : 'No daily limit'} · {a.company_hours ? 'company calling hours' : `own hours ${a.hours_start}–${a.hours_end}`} ·{' '}
                       {a.extensions.length === 0 ? 'no live-agent transfer' : `${a.extensions.length} live-agent extension${a.extensions.length > 1 ? 's' : ''}`}
                     </p>
                   </div>
@@ -212,11 +255,7 @@ export default function OutboundAgents({ part = 'agents' }: { part?: 'agents' | 
                       <input type="number" min={0} max={240} value={a.busy_minutes ?? 0} onChange={(e) => setAgent(i, { busy_minutes: Number(e.target.value) })} className={field + ' w-full'} />
                     </div>
                   </div>
-                  <div>
-                    <label className={label}>Calling hours and days for this agent</label>
-                    <Hours value={a} onChange={(p) => setAgent(i, p)} />
-                    <p className="text-xs text-gray-500 mt-1">Settings › Calling › Outbound Calling hours still apply on top of these.</p>
-                  </div>
+                  <AgentHours agent={a} company={view.company_window} onChange={(p) => setAgent(i, p)} />
 
                   {/* extensions */}
                   <div className="space-y-3">

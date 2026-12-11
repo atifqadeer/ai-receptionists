@@ -21,6 +21,10 @@ export interface VoiceSettings {
   tts_provider: TtsProvider;     // the Standard card's choices
   stt_provider: SttProvider;
   language: string;
+  /** How fast the agent talks, 0.7-1.2 (1 = the voice's own pace). */
+  speaking_rate: number;
+  /** Seconds the caller must be quiet before the agent answers, 0.5-2.5. */
+  reply_pause: number;
   deepgram: ProviderKeyInfo & {
     tts_voice: string; stt_model: string;
     agent_llm_provider: string; agent_llm_model: string; agent_temperature: string;

@@ -11,7 +11,9 @@ const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const input = 'w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2.5 text-sm text-white focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none';
 const label = 'block text-sm font-medium text-gray-300 mb-1.5';
 
-export type VoipSection = 'provider' | 'inbound' | 'rules' | 'voice' | 'webhooks';
+// The speech language and voice (settings "language" / "voice") are no longer shown: they only
+// matter for Twilio/Vonage voices and the Windows backup voice, and keep their saved values.
+export type VoipSection = 'provider' | 'inbound' | 'rules' | 'webhooks';
 
 // One instance is kept across the Agent Setup tabs, so edits on one tab
 // are still there on the others until saved.
@@ -231,7 +233,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div>
-            <label className={label}>Calling hours from</label>
+            <label className={label}>Company calling hours from</label>
             <input type="time" value={s.calling_hours_start} onChange={(e) => set({ calling_hours_start: e.target.value })} className={input} />
           </div>
           <div>
@@ -244,7 +246,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
           </div>
         </div>
         <div>
-          <label className={label}>Calling days</label>
+          <label className={label}>Company calling days</label>
           <div className="flex flex-wrap gap-2">
             {DAYS.map((d, i) => {
               const on = s.calling_days.includes(i);
@@ -255,6 +257,11 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
             })}
           </div>
         </div>
+        <p className="text-xs text-gray-500 -mt-2">
+          The AI agents never place job calls or callbacks outside these hours and days. Each agent follows them unless it
+          is given fewer hours of its own in Settings › Agent › Agents Setup. Make Outbound Call (dialled by hand) isn't limited by them.
+          Every call, the dial pad included, also stays inside the Safe hours in the contact's local time (Settings › GuardRails › Call Rules).
+        </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label className={label}>Calls at the same time</label>
@@ -269,37 +276,6 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
             <input type="number" min={5} value={s.retry_minutes} onChange={(e) => set({ retry_minutes: Number(e.target.value) })} className={input} />
           </div>
         </div>
-      </div>
-
-      )}
-
-      {/* Call voice */}
-      {section === 'voice' && (
-      <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
-        <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-          <i className="fa-solid fa-microphone-lines text-violet-400"></i>
-          Call voice
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className={label}>Speech language</label>
-            <select value={s.language} onChange={(e) => set({ language: e.target.value })} className={input}>
-              <option value="en-GB">English (UK)</option>
-              <option value="en-US">English (US)</option>
-              <option value="en-AU">English (Australia)</option>
-              <option value="en-IN">English (India)</option>
-            </select>
-          </div>
-          <div>
-            <label className={label}>Voice (optional)</label>
-            <input type="text" value={s.voice} placeholder={s.provider === 'telnyx' ? 'female' : s.provider === 'vonage' ? 'provider default' : isSip ? 'Windows voice, e.g. Hazel' : 'Polly.Amy'}
-              onChange={(e) => set({ voice: e.target.value })} className={input} />
-          </div>
-          <p className="md:col-span-2 text-xs text-gray-500">
-            <i className="fa-solid fa-link mr-1.5"></i>Connecting your portal (fetching contacts, sending call statuses back) is on the main <strong className="text-gray-300">Webhooks</strong> settings tab.
-          </p>
-        </div>
-
       </div>
 
       )}

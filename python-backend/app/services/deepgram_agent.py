@@ -1,6 +1,6 @@
 """
 Phone calls on the Deepgram Voice Agent API (the "Deepgram" card in
-Settings > Calling > Call Voice).
+Settings > Agent > Voice).
 
 One websocket to Deepgram carries the whole conversation: the caller's
 audio goes up, Deepgram hears it (Nova-3), an LLM that Deepgram runs and
@@ -25,6 +25,7 @@ returns "unavailable" before anything is said and the call carries on the
 Standard way, and "dropped" when the connection broke mid-call.
 """
 
+import audioop
 import json
 import threading
 import time
@@ -38,13 +39,14 @@ AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"
 CONNECT_TIMEOUT = 8.0       # seconds to connect and have the settings accepted
 PLAY_AHEAD = 0.3            # seconds of agent audio queued on the line ahead of time
 END_GRACE = 12.0            # longest wait for the goodbye after the call is to end
-IDLE_PROMPT = 20.0          # seconds of silence before "are you still there?"
+IDLE_PROMPT = 20.0          # seconds of silence before "are you still there?" (Agent Setup's Silence Timeout wins)
 IDLE_END = 15.0             # ...and after that, before the agent hangs up
 PROMPT_MAX = 24000          # characters of instructions sent to the LLM
 
 OUTCOMES = {
     "interested": "they want to go ahead / are interested",
     "not_interested": "they are not interested",
+    "not_qualified": "they don't meet the role's screening requirements (only when record_screening_answer says so)",
     "callback": "they asked to be called back later",
     "do_not_call": "they asked never to be called again / to be removed from the list",
     "wrong_number": "wrong person or wrong number",
@@ -80,6 +82,14 @@ PHONE CALL RULES (this is a live phone call, everything you write is spoken alou
 """
 
 
+CALLER_VOICE_RMS = 250      # loudness (16-bit RMS) that counts as the caller talking (as sip_dialer.BARGE_IN_RMS)
+_speed_ok = {"ok": True}    # False once Deepgram refused the speak speed: settings are then sent without it
+
+
+def _refuses_speed(why: str) -> bool:
+    return "speed" in (why or "").lower()
+
+
 TRANSFER_BACKUP_WAIT = 3.0   # seconds after "put me through" before we transfer if the LLM hasn't
 
 
@@ -87,8 +97,8 @@ def enabled() -> bool:
     return voice.agent_active()
 
 
-def _functions() -> list:
-    return [
+def _functions(extra: Optional[list] = None) -> list:
+    return list(extra or []) + [
         {"name": "end_call",
          "description": "End the phone call. Call it when the conversation is over, with what was decided. "
                         "After it returns, say one short goodbye.",
@@ -134,13 +144,13 @@ def _functions() -> list:
     ]
 
 
-def settings_message(prompt: str, greeting: str, s: Optional[dict] = None) -> dict:
+def settings_message(prompt: str, greeting: str, s: Optional[dict] = None, functions: Optional[list] = None) -> dict:
     s = s or voice.get_settings(fresh=True)
     dg = s["deepgram"]
     provider = dg.get("agent_llm_provider") or "open_ai"
     think = {"provider": {"type": provider, "model": dg.get("agent_llm_model") or "gpt-4o-mini"},
              "prompt": prompt[:PROMPT_MAX - len(CALL_RULES)] + CALL_RULES,
-             "functions": _functions()}
+             "functions": _functions(functions)}
     try:
         think["provider"]["temperature"] = max(0.0, min(1.0, float(dg.get("agent_temperature") or 0.5)))
     except ValueError:
@@ -153,6 +163,9 @@ def settings_message(prompt: str, greeting: str, s: Optional[dict] = None) -> di
              "listen": {"provider": listen},
              "think": think,
              "speak": {"provider": {"type": "deepgram", "model": dg.get("tts_voice") or "aura-2-thalia-en"}}}
+    rate = voice.speaking_rate(s)
+    if rate != 1.0 and _speed_ok["ok"]:
+        agent["speak"]["provider"]["speed"] = rate     # 0.7-1.5 on Aura-2; 1 = the voice's own pace
     if greeting:
         agent["greeting"] = greeting
     return {"type": "Settings",
@@ -192,7 +205,12 @@ def test() -> dict:
                                                f"{dg.get('agent_llm_provider')}, voice {dg.get('tts_voice')}) "
                                                f"in {time.time() - t:.1f}s."}
             if data.get("type") == "Error":
-                return {"ok": False, "message": f"Deepgram refused the settings: {data.get('description') or data}"}
+                why = str(data.get("description") or data)
+                if _speed_ok["ok"] and _refuses_speed(why) and voice.speaking_rate(s) != 1.0:
+                    _speed_ok["ok"] = False          # speak at the voice's own pace from now on
+                    ws.close()
+                    return test()
+                return {"ok": False, "message": f"Deepgram refused the settings: {why}"}
         return {"ok": False, "message": "Deepgram did not answer in time."}
     except Exception as e:
         return {"ok": False, "message": f"Deepgram Voice Agent failed: {e}"}
@@ -222,9 +240,10 @@ class Link:
 
     KEEPALIVE = 4.0
 
-    def __init__(self, call_id: str, audit, prompt: str, greeting: str):
+    def __init__(self, call_id: str, audit, prompt: str, greeting: str, functions: Optional[list] = None):
         self.call_id, self.audit = call_id, audit
         self.prompt, self.greeting = prompt, greeting
+        self.functions = functions or []      # extra functions for the LLM (e.g. screening)
         self.lock = threading.Lock()
         self.out = bytearray()             # agent audio not yet on the line
         self.pending: list = []            # messages before converse() takes over
@@ -237,9 +256,9 @@ class Link:
         self.started = time.time()
 
     @classmethod
-    def open(cls, call_id: str, audit, prompt: str, greeting: str) -> "Link":
+    def open(cls, call_id: str, audit, prompt: str, greeting: str, functions: Optional[list] = None) -> "Link":
         """Start connecting in the background; returns at once."""
-        link = cls(call_id, audit, prompt, greeting)
+        link = cls(call_id, audit, prompt, greeting, functions)
         threading.Thread(target=link._run, daemon=True, name=f"dg-agent-{call_id[:8]}").start()
         return link
 
@@ -290,7 +309,7 @@ class Link:
         key = voice.api_key("deepgram", self.settings)
         try:
             self.ws = _connect(key)
-            self.ws.send(json.dumps(settings_message(self.prompt, self.greeting, self.settings)))
+            self.ws.send(json.dumps(settings_message(self.prompt, self.greeting, self.settings, self.functions)))
         except Exception as e:
             self.failed = _connect_error(e, key)
             self.closed = True
@@ -310,6 +329,8 @@ class Link:
                     self.ready.set()
                 elif kind == "Error" and not self.ready.is_set():
                     self.failed = data.get("description") or data.get("message") or str(data)
+                    if _refuses_speed(self.failed):
+                        _speed_ok["ok"] = False      # this call goes the Standard way; the next ones work
                     self.ready.set()
                 with self.lock:
                     handler = self.handler
@@ -325,13 +346,13 @@ class Link:
             self.ready.set()
 
 
-def open_link(session, prompt: str, greeting: str) -> Optional[Link]:
+def open_link(session, prompt: str, greeting: str, functions: Optional[list] = None) -> Optional[Link]:
     """Connect to the Voice Agent before the call is answered (the Deepgram
     card only; None otherwise)."""
     if not enabled():
         return None
     try:
-        return Link.open(session.call_id, session.audit, prompt, greeting)
+        return Link.open(session.call_id, session.audit, prompt, greeting, functions)
     except Exception as e:
         logger.warning(f"Call {session.call_id[:8]}: Voice Agent pre-connect failed: {e}")
         return None
@@ -346,7 +367,9 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
              on_referral: Optional[Callable[[str, str, str], str]] = None,
              on_transfer: Optional[Callable[[str], str]] = None,
              wants_transfer: Optional[Callable[[str], bool]] = None,
-             on_message: Optional[Callable[[str, str], None]] = None) -> str:
+             on_message: Optional[Callable[[str, str], None]] = None,
+             functions: Optional[list] = None,
+             on_function_call: Optional[Callable[[str, dict], str]] = None) -> str:
     """Hold the call's conversation on the Deepgram Voice Agent.
 
     session: the sip_dialer call session (its line, clock and audit).
@@ -362,11 +385,13 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
     wants_transfer(text) -> bool: they asked for a person (a backup for when
       the LLM doesn't call transfer_call).
     on_message(message, number): a message for the team.
+    functions / on_function_call(name, args) -> str: extra functions for the
+      LLM (screening on job calls) and what each call returns to it.
     Returns "done", "unavailable" (nothing said: use the Standard way) or
     "dropped" (the connection broke mid-call)."""
     audit = session.audit
     if link is None:
-        link = Link.open(session.call_id, audit, prompt, greeting)
+        link = Link.open(session.call_id, audit, prompt, greeting, functions)
     link.ready.wait(CONNECT_TIMEOUT)
     if link.failed or not link.ready.is_set() or (link.closed and not link.out):
         why = link.failed or "no answer from Deepgram"
@@ -377,6 +402,10 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
         return "unavailable"
 
     s = link.settings
+    # Agent Setup > Call Parameters: Silence Timeout and Allow Barge-in.
+    from app.services import call_rules
+    behavior = call_rules.agent_behavior()
+    idle_prompt = float(behavior["silence_timeout"])
     last_user = {"text": ""}
     outcome_box = {"outcome": None}
     st = {"end_at": None, "audio_done_at": 0.0, "agent_started_at": 0.0, "last_activity": time.time(),
@@ -467,6 +496,13 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
             except Exception as e:
                 logger.warning(f"Knowledge lookup failed: {e}")
             content = found or "Nothing about that in the company knowledge. Say you don't have that information."
+        elif on_function_call and any(f.get("name") == name for f in (functions or link.functions or [])):
+            try:
+                content = on_function_call(name, args)
+            except Exception as e:
+                logger.warning(f"Function {name} failed: {e}")
+                content = "That could not be recorded. Carry on with the conversation."
+            save()
         else:
             content = "Unknown function."
         link.send_json({"type": "FunctionCallResponse", "id": fn.get("id"), "name": name, "content": content})
@@ -507,6 +543,9 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
             if st["protect"]:
                 audit.event("talk_during_greeting", note="the greeting keeps playing")
                 return
+            if not behavior["allow_interrupts"]:
+                audit.event("talk_during_reply", note="barge-in is off: the agent keeps talking")
+                return
             with link.lock:
                 dropped = len(link.out)
                 link.out.clear()        # barge-in: stop the agent now
@@ -545,6 +584,11 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
     logger.info(f"Call {session.call_id[:8]}: on the Deepgram Voice Agent")
     session.clock = time.time()          # don't play catch-up with audio from the connect wait
     line_end = time.time()
+    # The reply pause: a reply starts only once the caller has been quiet
+    # this long (and never waits longer than that once it is ready).
+    pause = voice.reply_pause(s)
+    caller_voice_at = 0.0
+    reply_ready_at = None
     result = "done"
     timed_out = False
     try:
@@ -552,8 +596,17 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
             pcm16 = session._frame_in()
             link.send_audio(pcm16)
             now = time.time()
+            if pcm16 and audioop.rms(pcm16, 2) >= CALLER_VOICE_RMS:
+                caller_voice_at = now
             with link.lock:
-                while link.out and line_end < now + PLAY_AHEAD:
+                hold = False
+                if link.out and now > line_end and not st["protect"]:
+                    # A new reply (the line is quiet): wait for the pause.
+                    reply_ready_at = reply_ready_at or now
+                    hold = now - caller_voice_at < pause and now - reply_ready_at < pause
+                if not link.out:
+                    reply_ready_at = None
+                while link.out and not hold and line_end < now + PLAY_AHEAD:
                     chunk = bytes(link.out[:800])
                     del link.out[:800]
                     session._write(chunk)
@@ -594,7 +647,7 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
                 decided("end_call", "", {"reason": "time limit"})
                 continue
             idle = now - st["last_activity"]
-            if not pending and now > line_end and idle > IDLE_PROMPT and not st["idle_prompted"]:
+            if not pending and now > line_end and idle > idle_prompt and not st["idle_prompted"]:
                 st["idle_prompted"] = True
                 st["last_activity"] = now
                 link.send_json({"type": "InjectAgentMessage", "message": "Are you still there?"})

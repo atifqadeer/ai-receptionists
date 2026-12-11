@@ -35,6 +35,9 @@ from app.services import call_intents, dnc, follow_ups, language_settings
 from app.services import chat_language
 from app.services import role_categories
 from app.services import outbound_agents
+from app.services import screening
+from app.services import call_scripts
+from app.services import lead_campaign
 
 _lock = asyncio.Lock()
 
@@ -48,8 +51,10 @@ FIELDS = [
     "applicant_id", "first_name", "last_name", "phone", "email",
     "job_id", "job_title", "employer", "location", "salary", "benefits",
     "qualifications", "experience", "job_type", "working_hours", "start_date",
-    "job_description", "notes",
+    "job_description", "notes", "postcode", "campaign",
 ]
+# On the applicant (not the job): a leads call confirms the postcode.
+_APPLICANT_FIELDS = ("applicant_id", "first_name", "last_name", "phone", "email", "notes", "postcode")
 # CSV template: (column header, field). "Office" is the employer and
 # "Branch" the job's location; "Name" is split into first and
 # last name when read; "ID" is the applicant's id in your CRM.
@@ -58,14 +63,14 @@ TEMPLATE = [
     ("Job Title", "job_title"), ("Office", "employer"), ("Branch", "location"),
     ("Salary", "salary"), ("Benefits", "benefits"), ("Qualifications", "qualifications"),
     ("Experience", "experience"), ("Job Type", "job_type"), ("Working Hours", "working_hours"),
-    ("Job Description", "job_description"),
+    ("Job Description", "job_description"), ("Postcode", "postcode"), ("Campaign", "campaign"),
 ]
 TEMPLATE_EXAMPLE = [
     "12345", "Sarah Jones", "07700 900123", "sarah@example.com",
     "Registered Nurse (RGN)", "Oakwood Care Home", "Manchester",
     "£38,000 per year", "28 days holiday, pension, paid training", "Active NMC registration and PIN",
     "At least 2 years in elderly care", "Full-time, permanent", "Day shifts, 37.5 hours a week",
-    "Caring for 30 elderly residents in a nursing home",
+    "Caring for 30 elderly residents in a nursing home", "M1 1AE", "applicants",
 ]
 
 # Other names CRMs use for the same fields.
@@ -88,6 +93,8 @@ _ALIASES = {
     "working_hours": ["hours", "workinghours", "shift", "shifts", "schedule", "working_pattern"],
     "job_description": ["description", "jobdescription", "duties", "responsibilities", "summary", "job_summary"],
     "start_date": ["start", "startdate", "available_from", "availablefrom"],
+    "postcode": ["post_code", "postal_code", "zip", "zipcode", "zip_code"],
+    "campaign": ["campaign_type", "call_type", "list_type"],
 }
 
 _FINAL = {"completed", "no_answer", "busy", "failed", "cancelled",
@@ -193,11 +200,24 @@ def _who(rec: dict) -> dict:
             "job_title": rec.get("job_title") or None, "phone": str(rec.get("phone") or "").strip() or None}
 
 
-async def add_records(records: list, source: str) -> dict:
+def _campaign(rec: dict, default: str = "") -> str:
+    """"applicants" or "leads": the record's Campaign column, else `default`."""
+    v = str(rec.get("campaign") or default or "").strip().lower()
+    return "leads" if v.startswith("lead") or v in ("headhunt", "headhunting", "cold") else "applicants"
+
+
+async def add_records(records: list, source: str, campaign: str = "") -> dict:
     """Queue a call per record. Records without a valid phone number or a
     job title are rejected; a record already queued (same applicant and
-    job, or same phone and job title) is skipped."""
+    job, or same phone and job title) is skipped. campaign: "applicants"
+    (default) or "leads" (lead_campaign.py) for records without a Campaign
+    column; a leads record without a job title gets the campaign's role."""
     settings = telephony.load_settings()
+    lead_role = ""
+    if any(_campaign(r, campaign) == "leads" for r in records):
+        lead_role = lead_campaign.get()["role"]
+    records = [{**r, "campaign": _campaign(r, campaign)} for r in records]
+    records = [{**r, "job_title": r.get("job_title") or (lead_role if r["campaign"] == "leads" else "")} for r in records]
     added, skipped, rejected = [], [], []
     batch = f"{source}|{_now()}"
     async with _lock:
@@ -239,9 +259,10 @@ async def add_records(records: list, source: str) -> dict:
                 "id": uuid.uuid4().hex,
                 "source": source,
                 "batch": batch,
-                "applicant": {k: rec.get(k, "") for k in ("applicant_id", "first_name", "last_name", "email", "notes")}
+                "campaign": rec["campaign"],
+                "applicant": {k: rec.get(k, "") for k in _APPLICANT_FIELDS if k != "phone"}
                 | {"phone": phone, "phone_original": str(rec.get("phone", "")).strip()},
-                "job": {k: rec.get(k, "") for k in FIELDS if k not in ("applicant_id", "first_name", "last_name", "phone", "email", "notes")},
+                "job": {k: rec.get(k, "") for k in FIELDS if k not in _APPLICANT_FIELDS and k != "campaign"},
                 "status": "queued",
                 "outcome": None,
                 "attempts": 0,
@@ -760,9 +781,20 @@ class CallConversation:
         self.company = company
         self.knowledge = knowledge
         self.contact = contact
+        # Settings > Agent > Scripts > Screening questions for this job's role:
+        # asked once they're interested; only a pass goes to a live agent.
+        # Leads campaign (lead_campaign.py): the headhunting script and its own questions.
+        self.lead = lead_campaign.get() if lead_campaign.is_lead(call) else None
+        role = lead_campaign.role(call, agent_name, company) if self.lead else screening.role_for(self.job)
+        self.screener = screening.Screener(self.state, role) if role and role.get("questions") else None
 
     def opening(self) -> str:
+        if self.lead:
+            return call_rules.with_notices(lead_campaign.fill(self.lead["opening"], self.call, self.agent_name, self.company))
         return opening_pitch(self.call, self.agent_name, self.company)
+
+    def _lf(self, text: str) -> str:
+        return lead_campaign.fill(text, self.call, self.agent_name, self.company)
 
     # ---- the Deepgram card: the same call, held by the Deepgram Voice Agent's LLM ----
 
@@ -798,9 +830,7 @@ THE COMPANY:
 {company}
 {related}
 
-YOUR GOAL: find out whether {name} is interested in this {title} position and answer their questions about it.
-{self._voice_interested_rule()}
-{self._voice_not_interested_rule()}
+{self._voice_goal(name, title)}
 - Busy or asks to be called later: ask when suits them, then end the call (callback, with when).
 - Asks not to be called again: apologise, confirm, end the call (do_not_call).
 - Wrong person or never applied: apologise, end the call (wrong_number).
@@ -813,7 +843,18 @@ RULES:
 - Talk only about this job{" and the roles in " + self.category if self.related_roles else ""}; never offer other kinds of work.
 - If asked, say honestly that you are an AI assistant. Their details are registered with {self.company}.
 - This is a short call: keep every answer to one or two sentences.
-""" + call_rules.CONDUCT_RULES
+""" + call_scripts.routing_rules("applicant", screening_inline=False, lookup=True) + call_rules.CONDUCT_RULES
+
+    def _voice_goal(self, name: str, title: str) -> str:
+        if self.lead:
+            ready = self.transfer_ready()
+            self.state["transfer_plan"] = {True: "transfer", False: "callback"}.get(ready)
+            return (f"YOUR GOAL: follow the leads script below with {name}, then put them through.\n" +
+                    lead_campaign.voice_prompt_rules(self.call, self.agent_name, self.company, bool(ready)))
+        return (f"YOUR GOAL: find out whether {name} is interested in this {title} position and answer their "
+                f"questions about it.\n"
+                f"{self._voice_screening_rule() if self.screener else self._voice_interested_rule()}\n"
+                f"{self._voice_not_interested_rule()}")
 
     def _voice_interested_rule(self) -> str:
         ready = self.transfer_ready()
@@ -827,14 +868,74 @@ RULES:
                     "of them to call back, and when suits them. Then ask if they have any other questions, and end "
                     "the call with outcome interested and callback_when: the time they gave, \"office hours\" if "
                     "they want a callback but gave no time, or \"no\" if they don't want one.")
-        return ("- Interested: say a recruiter will be in touch with the next steps, ask if they have any other "
-                "questions, then end the call with outcome interested.")
+        return ("- Interested: say the Interested call script (a recruiter will be in touch with the next steps), "
+                "ask if they have any other questions, then end the call with outcome interested.")
+
+    def _voice_screening_rule(self) -> str:
+        return screening.voice_rules(self.screener.role, self.transfer_ready())
+
+    def voice_agent_functions(self) -> list:
+        """Extra functions for the Voice Agent's LLM (screening)."""
+        return [screening.FUNCTION] if self.screener else []
+
+    def voice_agent_function(self, name: str, args: dict) -> str:
+        """The Voice Agent called one of voice_agent_functions()."""
+        if name != "record_screening_answer" or not self.screener:
+            return "Unknown function."
+        sc = self.screener
+        sc.st["started"] = True
+        self.call["outcome"] = self.call.get("outcome") or "interested"
+        r = sc.record(str(args.get("answer") or ""), str(args.get("value") or ""), str(args.get("question_id") or ""))
+        self.call.setdefault("notes", []).append({"at": _now(), "kind": "screening", "applicant": str(args.get("answer") or ""),
+                                                  "agent": (r["next"] or {}).get("ask", ""), "interrupted": False})
+        if r["again"]:
+            return f'The answer was unclear. Ask again, kindly: "{screening.again_line(r["next"])}"'
+        if r["next"] and not r["verdict"]:
+            return f'Recorded. Now ask question {r["next"]["id"]}: "{r["next"]["ask"]}"'
+        name = (self.call.get("applicant") or {}).get("first_name") or ""
+        if r["verdict"] == "follow_up":
+            self._lead_follow_up(str(args.get("answer") or ""))
+            return (f'Say: "{sc.st.get("follow_up_line") or screening.REVIEW_LINE}" Then call end_call with outcome '
+                    "interested.")
+        if r["verdict"] == "failed" and sc.failed_line():
+            self.call["outcome"] = "not_interested" if self.lead else "not_qualified"
+            return f'Say: "{sc.failed_line()}" Then call end_call with outcome {self.call["outcome"]}.'
+        if r["verdict"] == "failed":
+            self.call["outcome"] = "not_qualified"
+            return ("They don't meet this role's requirements. Call end_call with outcome not_qualified, then say: "
+                    f'"{screening.failed_line(sc.failed_need(), name)}"')
+        if r["verdict"] == "review":
+            self.book_transfer_callback("a screening answer was unclear: a recruiter checks it", said=str(args.get("answer") or ""))
+            return (f'Say: "{screening.REVIEW_LINE}" Ask if they have any other questions, then call end_call with '
+                    "outcome interested.")
+        # passed
+        ready = self.transfer_ready()
+        self.state["transfer_plan"] = {True: "transfer", False: "callback"}.get(ready)
+        if self.lead:
+            if ready:
+                return (f'Screening passed. Say: "{self._lf(self.lead["transfer_line"])}" Then call end_call with '
+                        "outcome interested (the call is transferred: don't say goodbye).")
+            return (f'Screening passed. Say: "{self._lf(self.lead["no_transfer_line"])}" Ask if they have any '
+                    "questions, then call end_call with outcome interested.")
+        if ready:
+            return ("Screening passed. Say: \"Thank you, that's everything I need. You sound like a great fit, so I'm "
+                    "going to put you through to one of my colleagues now. Please hold the line.\" Then call end_call "
+                    "with outcome interested (the call is transferred: don't say goodbye).")
+        if ready is False:
+            return ("Screening passed, but every colleague is on another call. Say thank you, that's everything you "
+                    "need, then ask if they'd like a colleague to call them back, and when suits them. Then call "
+                    "end_call with outcome interested and callback_when: the time they gave, \"office hours\" if no "
+                    "time, or \"no\" if they don't want one.")
+        return ("Screening passed. Say thank you, that's everything you need, and a recruiter will contact them shortly "
+                "about the next steps. Ask if they have any other questions, then call end_call with outcome interested.")
 
     def _voice_not_interested_rule(self) -> str:
         offer = outbound_agents.referral_offer()
         if not offer:
-            return "- Not interested, already has a job, or a plain no: thank them politely and end the call (not_interested)."
-        return ("- Not interested, already has a job, or a plain no: thank them, then offer the referral reward ONCE, "
+            return ("- Not interested, already has a job, or a plain no: say the Not interested call script, thank "
+                    "them and end the call (not_interested).")
+        return ("- Not interested, already has a job, or a plain no: say the Not interested call script, then offer "
+                "the referral reward ONCE, "
                 f"in these words: \"{outbound_agents.referral_message(offer, self.company)}\" "
                 "If yes, they know someone: ask the person's name, then their phone number, "
                 "read the number back, call save_referral, thank them and say the team will contact them about the "
@@ -993,7 +1094,11 @@ RULES:
         history = []
         for n in (self.call.get("notes") or [])[-3:]:
             history += [{"role": "user", "content": n.get("applicant", "")}, {"role": "assistant", "content": n.get("agent", "")}]
-        return self._role_safe(self.think(text, situation, history))
+        try:
+            said = self.think(text, situation, history, topic=self.job.get("job_title"))
+        except TypeError:       # a think() without topic
+            said = self.think(text, situation, history)
+        return self._role_safe(said)
 
     def _role_safe(self, answer: Optional[str]) -> Optional[str]:
         """`answer`, unless it talks about roles outside this job's category
@@ -1018,6 +1123,8 @@ RULES:
             return self._referral(text)
         if st.get("callback_offer") == "ask":
             return self._callback_offer(text, follow)
+        if self.screener and self.screener.started and not self.screener.verdict:
+            return self._screen_turn(text)
 
         if not text:
             st["silence"] = st.get("silence", 0) + 1
@@ -1044,6 +1151,10 @@ RULES:
                 intents = [only]
                 break
 
+        if self.lead:
+            led = self._lead_turn(text, intents, question)
+            if led:
+                return led
         decided = self._decision(text, follow)
         if decided:
             return decided
@@ -1054,6 +1165,13 @@ RULES:
             return st.get("last_said") or self.opening(), False, "response"
         if "hello" in intents and len(intents) == 1:
             return "Yes, I'm here. " + follow, False, "response"
+
+        # An objection ("it's too far", "the pay is too low"): the business's
+        # rebuttal from Settings > Agent > Scripts, not the AI model's own.
+        if not question:
+            objection = call_scripts.objection_for(text)
+            if objection:
+                return self._finish(objection["reply"] + " " + follow, follow, "response")
 
         # Not about the job: the AI model thinks up a short answer itself,
         # then the call goes back to the job.
@@ -1068,11 +1186,15 @@ RULES:
             return self._finish(" ".join(dict.fromkeys(answers[:2])) + " " + follow, follow, "question")
         if "interested" in intents and self.call.get("outcome") != "interested" and not question:
             self.call["outcome"] = "interested"
+            if self.screener and not self.screener.started:
+                return (("Wonderful! Before I put you through to a colleague, I just need to check a few quick things. "
+                         if self.transfer_ready() is not None else
+                         "Wonderful! I just need to check a few quick things for our recruiter. ")
+                        + self.screener.start()), False, "decision"
             live = self._live_transfer()
             if live:
                 return live
-            said = ("Wonderful. I've noted that you're interested. A recruiter from our team will contact you "
-                    "shortly to arrange the next steps. Is there anything you'd like to know about the role?")
+            said = call_scripts.get()["interested"] + " Is there anything you'd like to know about the role?"
             return self._finish(said, follow, "decision")
         decided = self.call.get("outcome") == "interested"
         if not question and ("goodbye" in intents or (decided and ("thanks" in intents or "all_clear" in intents)) or
@@ -1150,6 +1272,13 @@ RULES:
             self.call["outcome"] = "callback"
             return (f"No problem at all. We'll call you back {when}. Goodbye." if when else
                     "No problem at all. We'll call you back at a better time. Goodbye."), True, "decision"
+        if decision == "not_interested" and self.lead and not interested:
+            if not st.get("lead_retry"):
+                st["lead_retry"] = "asked"
+                return self._lf(self.lead["not_interested_retry"]), False, "decision"
+            dnc_too = self.lead["not_interested_dnc"]
+            self.call["outcome"] = "do_not_call" if dnc_too else "not_interested"
+            return self._lf(self.lead["not_interested_final"]), True, "decision"
         if decision == "not_interested":
             # Once interested, "no thanks" means "no more questions", not a change of mind.
             if interested and not re.search(r"\b(not (really |at all )?interested|not looking|already|pass|not for me|"
@@ -1159,15 +1288,13 @@ RULES:
             offer = outbound_agents.referral_offer()
             if offer and not st.get("referral"):
                 st["referral"] = "offer"
-                return ("No problem at all, thank you for letting me know. Before you go, " + self._referral_pitch(offer)),\
+                return (call_scripts.get()["not_interested"] + " Before you go, " + self._referral_pitch(offer)),\
                     False, "decision"
-            return ("No problem at all, thank you for letting me know. I've noted that you're not interested in this "
-                    "role. Have a great day. Goodbye."), True, "decision"
+            return (call_scripts.get()["not_interested"] + " Have a great day. Goodbye."), True, "decision"
         if decision == "unsure" and not interested:
             st["unsure"] = st.get("unsure", 0) + 1
             if st["unsure"] == 1:
-                return self._finish("That's completely fine, there's no pressure at all. Would it help if I told you a "
-                                    "bit more, like the hours, the pay or the location?", follow, "response")
+                return self._finish(call_scripts.get()["unsure"], follow, "response")
             self.call["outcome"] = "undecided"
             self.call["send_details"] = True
             return ("No problem. I'll ask our recruiter to send you the details so you can decide in your own time. "
@@ -1176,6 +1303,132 @@ RULES:
             self.call["send_details"] = True
             return self._finish("Of course. I'll ask our recruiter to send you the full details. " + follow,
                                 follow, "response")
+        return None
+
+    # ---- screening (Settings > Agent > Scripts > Screening questions) ----
+
+    _ACK = ("Thank you.", "Lovely, thanks.", "Great.", "Perfect, thank you.", "Got it, thanks.")
+
+    def _screen_turn(self, text: str) -> tuple:
+        """The applicant's answer to the current screening question."""
+        st, sc = self.state, self.screener
+        q = sc.current()
+        name = self.call["applicant"].get("first_name") or ""
+        if not text:
+            st["silence"] = st.get("silence", 0) + 1
+            if st["silence"] >= 2:
+                self.book_transfer_callback("the screening wasn't finished (no answer on the line)")
+                return "It seems this isn't a good time. One of our recruiters will call you back. Goodbye.", True, "silence"
+            return "Sorry, I didn't catch that. " + q["ask"], False, "silence"
+        st["silence"] = 0
+        # They want to stop, be called later or never again: that comes first.
+        decision = call_intents.detect(text, allow_voicemail=False)
+        if decision in ("do_not_call", "abusive", "end_call", "callback", "wrong_number"):
+            if decision in ("end_call", "callback"):
+                self.book_transfer_callback("the screening wasn't finished (they had to go)", said=text,
+                                            when=call_intents.callback_when(text) or "")
+            return self._decision(text, q["ask"]) or (f"Of course. Thank you for your time, {name}. Goodbye.", True, "decision")
+        # A question about the job instead of an answer: answer it, then ask again.
+        if is_question(text) and screening.judge(q, text)[1] == "unclear":
+            intents = _classify(text)
+            answers = [a for a in (self._job_answer(i) for i in intents) if a]
+            kb = None if answers else self._role_safe(self.knowledge.search(text, self.job.get("job_title"))
+                                                        if self.knowledge else None)
+            said = " ".join(answers[:2]) or kb or "Good question, our recruiter will go through that with you."
+            ask = re.sub(r"^(and|so|now|also)\b[,\s]*", "", q["ask"], flags=re.I)
+            ask = ask[:1].upper() + ask[1:]
+            return f"{said} And just to check: {ask}", False, "question"
+        r = sc.record(text)
+        if r["again"]:
+            return screening.again_line(q), False, "screening"
+        if r["next"] and not r["verdict"]:
+            ack = self._ACK[len(sc.st["answers"]) % len(self._ACK)]
+            return f"{ack} {r['next']['ask']}", False, "screening"
+        if r["verdict"] == "follow_up":
+            self._lead_follow_up(text)
+            return (sc.st.get("follow_up_line") or screening.REVIEW_LINE) + " Goodbye.", True, "decision"
+        if r["verdict"] == "failed" and sc.failed_line():
+            self.call["outcome"] = "not_interested" if self.lead else "not_qualified"
+            return sc.failed_line(), True, "decision"
+        if r["verdict"] == "failed":
+            self.call["outcome"] = "not_qualified"
+            return screening.failed_line(sc.failed_need(), name), True, "decision"
+        if r["verdict"] == "review":
+            self.book_transfer_callback("a screening answer was unclear: a recruiter checks it", said=text)
+            return (screening.REVIEW_LINE + " Is there anything else you'd like to know about the role?"), False, "screening"
+        # passed every must-pass question
+        ready = self.transfer_ready()
+        if self.lead:
+            if ready:
+                self.call["transfer"] = {"status": "requested"}
+                return self._lf(self.lead["transfer_line"]), True, "decision"
+            if ready is False:
+                self.state["callback_offer"] = "ask"
+                return ("Thank you for providing all that information. " + outbound_agents.CALLBACK_OFFER), False, "decision"
+            return self._lf(self.lead["no_transfer_line"]) + " Is there anything else you'd like to know?", False, "decision"
+        if ready:
+            self.call["transfer"] = {"status": "requested"}
+            return ("Thank you, that's everything I need. You sound like a great fit, so I'm going to put you through "
+                    "to one of my colleagues now, who can take you through the next steps. Please hold the line."), True, "decision"
+        if ready is False:
+            self.state["callback_offer"] = "ask"
+            return ("Thank you, that's everything I need. " + outbound_agents.CALLBACK_OFFER), False, "decision"
+        return ("Thank you, that's everything I need. A recruiter from our team will contact you shortly to arrange the "
+                "next steps. Is there anything else you'd like to know about the role?"), False, "decision"
+
+    # ---- leads campaign (lead_campaign.py) ----
+
+    def _lead_follow_up(self, said: str) -> None:
+        """Sponsorship needed (a question with on_fail "follow_up"): still
+        interested; a recruiter checks with the employer."""
+        self.call["outcome"] = "interested"
+        label = next((a["label"] for a in self.screener.st["answers"] if a["result"] == "follow_up"), "an answer")
+        self.book_transfer_callback(f"{label}: check with the employer, then get back to them", said=said)
+
+    def _lead_start(self, prefix: str = "") -> tuple:
+        self.call["outcome"] = "interested"
+        q = self.screener.start()
+        said = f"{prefix} {q[:1].lower() + q[1:]}" if prefix else q[:1].upper() + q[1:]
+        return said.strip(), False, "decision"
+
+    def _lead_turn(self, text: str, intents: list, question: bool) -> Optional[tuple]:
+        """The leads script's branches (not looking: one retry; no nursing
+        homes: ask why), and "yes, tell me more" -> the questions. None:
+        the usual conversation carries on."""
+        st, s = self.state, self.lead
+        yes = "interested" in intents or call_intents.normalize(text).strip() in ("yes", "ok", "okay", "go on")
+        no = call_intents.is_bare_no(text) or call_intents.detect(text, allow_voicemail=False) == "not_interested"
+        step = st.get("lead_step")
+        if step == "why_no_nursing":
+            why = lead_campaign.why_not_nursing_homes(text)
+            if why == "bad":
+                st["lead_step"] = "bad_experience"
+                return self._lf(s["bad_experience_reply"]), False, "decision"
+            if why == "never" or no:
+                st["lead_step"] = None
+                self.call["outcome"] = "not_interested"
+                return self._lf(s["no_nursing_homes_final"]), True, "decision"
+            return ("Sorry, I didn't quite catch that. " + self._lf(s["no_nursing_homes_ask"])), False, "response"
+        if step == "bad_experience" or st.get("lead_retry") == "asked":
+            if lead_campaign.wants_to_hear(text) and not no:
+                st["lead_step"], st["lead_retry"] = None, "accepted" if st.get("lead_retry") else None
+                return self._lead_start(s["before_questions"])
+            if no and step == "bad_experience":
+                st["lead_step"] = None
+                self.call["outcome"] = "not_interested"
+                return self._lf(s["no_nursing_homes_final"]), True, "decision"
+            return None          # retry declined: _decision gives the final goodbye
+        if lead_campaign.not_looking(text) and not lead_campaign.no_nursing_homes(text, s) \
+                and not st.get("lead_retry") and self.call.get("outcome") != "interested":
+            st["lead_retry"] = "asked"
+            return self._lf(s["not_interested_retry"]), False, "decision"
+        if lead_campaign.no_nursing_homes(text, s) and not st.get("lead_nursing_asked"):
+            st["lead_step"], st["lead_nursing_asked"] = "why_no_nursing", True
+            return self._lf(s["no_nursing_homes_ask"]), False, "decision"
+        if self.screener and not self.screener.started and self.call.get("outcome") != "interested" \
+                and ((yes and not question) or re.search(r"\b(what is it about|what do you have|tell me more|go ahead)\b",
+                                                      text, re.I)) and not no:
+            return self._lead_start(s["before_questions"] if re.search(r"\b(tell me|what do you have|what is it about|more)\b", text, re.I) else "")
         return None
 
     # ---- Outbound Agents: live transfer and the referral offer ----
@@ -1553,7 +1806,8 @@ async def _mark_do_not_call(call: dict) -> None:
 
 _NOTE_LABEL = {"question": "Asked", "unanswered": "Asked (for the recruiter to answer)",
                "off_topic": "Off-topic (declined)", "decision": "Decision", "response": "Said", "silence": "Said",
-               "unclear": "Unclear on the line (asked to repeat)", "referral": "Referral offer"}
+               "unclear": "Unclear on the line (asked to repeat)", "referral": "Referral offer",
+               "screening": "Screening answer"}
 
 
 def notes_summary(call: dict) -> str:
@@ -1563,6 +1817,9 @@ def notes_summary(call: dict) -> str:
         label = _NOTE_LABEL.get(n.get("kind"), "Said")
         cut = " (interrupted the agent)" if n.get("interrupted") else ""
         lines.append(f"{label}{cut}: {n.get('applicant', '')}")
+    screened = screening.summary_lines(call.get("state") or {})
+    if screened:
+        lines += ["", "Screening:"] + screened
     return "\n".join(lines)
 
 
@@ -1572,7 +1829,7 @@ def notes_summary(call: dict) -> str:
 CRM_CALL_STATUSES = ("answered", "no_answer", "busy", "voicemail", "wrong_number", "failed")
 CRM_OUTCOMES = ("interested", "not_interested", "callback", "not_looking", "do_not_call")
 # Our outcomes the CRM has no word for: what they mean for the CRM.
-_CRM_OUTCOME_FOR = {"abusive": "not_interested"}
+_CRM_OUTCOME_FOR = {"abusive": "not_interested", "not_qualified": "not_interested"}   # the reason is in the summary
 # Answered, but the conversation never reached an answer: reported as a
 # failed call so the CRM's re-call rules try again later.
 _UNFINISHED = {"no_response", "undecided", "unknown", "end_call", None, ""}
@@ -1670,6 +1927,8 @@ async def send_result(call: dict, attempt_status: Optional[str] = None) -> bool:
         "callback_when": call.get("callback_when"),
         "transcript_lines": call.get("transcript", []),
         "notes": call.get("notes", []),
+        "screening": ((call.get("state") or {}).get("screening") or {}).get("answers") or None,
+        "screening_result": ((call.get("state") or {}).get("screening") or {}).get("verdict"),
         "notes_summary": summary,
         "finished_at": call.get("ended_at"),
     }

@@ -1,9 +1,11 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import LiveVoiceSettings from './LiveVoiceSettings';
+import ScreeningSettings from './ScreeningSettings';
+import ResponseScriptsSettings from './ResponseScriptsSettings';
 import VoipSettings, { VoipSection } from './VoipSettings';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { DEFAULT_IDENTITY, DEFAULT_BEHAVIOR, DEFAULT_KNOWLEDGE } from '../utils/agentDefaults';
-import { syncAgentSettings } from '../utils/agentApi';
+import { syncAgentSettings, getMaxCallMinutes, saveMaxCallMinutes } from '../utils/agentApi';
 
 // `section` is set when this form is shown inside the unified Settings
 // page, which draws its own tabs; the built-in tab bar is then hidden.
@@ -18,6 +20,18 @@ export default function SetupForm({ section }: { section?: string } = {}) {
   const [behavior, setBehavior] = useLocalStorage('agent-behavior', DEFAULT_BEHAVIOR);
 
   const [knowledge, setKnowledge] = useLocalStorage('agent-knowledge', DEFAULT_KNOWLEDGE);
+
+  // Max Call Duration lives in the backend (Call Rules + the Inbound line),
+  // not in this browser: read it from there and save it straight back.
+  const [maxCall, setMaxCall] = useState<{ outbound: number; inbound: number } | null>(null);
+  const [maxCallNote, setMaxCallNote] = useState('');
+  useEffect(() => { getMaxCallMinutes().then(setMaxCall); }, []);
+  const saveMaxCall = async (minutes: number) => {
+    const ok = await saveMaxCallMinutes(minutes);
+    if (ok) setMaxCall({ outbound: minutes, inbound: minutes });
+    setMaxCallNote(ok ? 'Saved for all calls' : 'Could not save: is the backend running?');
+    setTimeout(() => setMaxCallNote(''), 2500);
+  };
 
   // Saving sends the setup to the backend agent, which answers calls
   // from it. Previously this only showed the message and the backend
@@ -65,12 +79,12 @@ export default function SetupForm({ section }: { section?: string } = {}) {
 
   const tabs = [
     { id: 'identity', label: 'Voice', icon: 'fa-microphone' },
-    { id: 'behavior', label: 'Behavior & Scripts', icon: 'fa-comments' },
+    { id: 'behavior', label: 'Scripts', icon: 'fa-comments' },
     { id: 'knowledge', label: 'Knowledge Base', icon: 'fa-book' },
     { id: 'provider', label: 'SIP / VoIP Account', icon: 'fa-server', voip: true },
     { id: 'inbound', label: 'Inbound Calls', icon: 'fa-headset', voip: true },
     { id: 'rules', label: 'Outbound Calling', icon: 'fa-clock', voip: true },
-    { id: 'voice', label: 'Call Voice', icon: 'fa-microphone-lines', voip: true },
+    { id: 'callparams', label: 'Call Parameters', icon: 'fa-sliders' },
     { id: 'webhooks', label: 'Webhooks', icon: 'fa-link', voip: true },
   ];
   const isVoip = !!tabs.find((t) => t.id === activeTab)?.voip;
@@ -115,8 +129,101 @@ export default function SetupForm({ section }: { section?: string } = {}) {
 
       {/* Identity Tab */}
       {activeTab === 'identity' && (
-        <div>
+        <div className="space-y-6">
           <LiveVoiceSettings agentName={identity.agentName} companyName={identity.companyName} />
+          <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
+            <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+              <i className="fa-solid fa-face-smile text-violet-400"></i>
+              Personality
+            </h3>
+            <p className="text-sm text-gray-400 -mt-2">The tone the agent speaks in on calls and in chat. Saved with Save Configuration.</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {[
+                { id: 'professional', label: 'Professional', desc: 'Formal, concise, business-focused' },
+                { id: 'friendly', label: 'Friendly', desc: 'Warm, conversational, approachable' },
+                { id: 'casual', label: 'Casual', desc: 'Relaxed, humorous, personable' },
+                { id: 'empathetic', label: 'Empathetic', desc: 'Understanding, patient, caring' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => setBehavior({ ...behavior, personality: p.id })}
+                  className={`w-full text-left p-3 rounded-lg border transition-all ${
+                    behavior.personality === p.id
+                      ? 'border-violet-500 bg-violet-500/10'
+                      : 'border-gray-700 hover:border-gray-600'
+                  }`}
+                >
+                  <p className="text-sm font-medium text-white">{p.label}</p>
+                  <p className="text-xs text-gray-400">{p.desc}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Call Parameters (shown under Calling): max call duration, silence timeout, barge-in */}
+      {activeTab === 'callparams' && (
+        <div className="max-w-2xl">
+          <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
+            <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+              <i className="fa-solid fa-sliders text-violet-400"></i>
+              Call Parameters
+            </h3>
+            <div>
+              <label className="block text-sm font-medium text-gray-300 mb-1.5">
+                Max Call Duration (minutes): {maxCall ? maxCall.outbound : '…'}
+                {maxCallNote && <span className="ml-2 text-xs text-emerald-300">{maxCallNote}</span>}
+              </label>
+              <input
+                type="range"
+                min="1"
+                max="60"
+                disabled={!maxCall}
+                value={maxCall?.outbound ?? 10}
+                onChange={(e) => maxCall && setMaxCall({ ...maxCall, outbound: parseInt(e.target.value) })}
+                onMouseUp={(e) => saveMaxCall(parseInt((e.target as HTMLInputElement).value))}
+                onTouchEnd={(e) => saveMaxCall(parseInt((e.target as HTMLInputElement).value))}
+                onKeyUp={(e) => saveMaxCall(parseInt((e.target as HTMLInputElement).value))}
+                className="w-full accent-violet-500 disabled:opacity-40"
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                {maxCall
+                  ? <>The agent ends any call politely after this long. Saved instantly; the same setting as Call Rules › Max call length and Inbound › Max minutes.
+                    {maxCall.inbound !== maxCall.outbound && <span className="text-amber-300"> Incoming calls are set to {maxCall.inbound} min: move the slider to use one length for all calls.</span>}</>
+                  : 'Loading from the backend…'}
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-300 mb-1.5">
+                Silence Timeout (seconds): {behavior.silenceTimeout}
+              </label>
+              <input
+                type="range"
+                min="3"
+                max="30"
+                value={behavior.silenceTimeout}
+                onChange={(e) => setBehavior({ ...behavior, silenceTimeout: parseInt(e.target.value) })}
+                className="w-full accent-violet-500"
+              />
+              <p className="text-xs text-gray-500 mt-1">How long the caller can stay silent before the agent checks in ("Sorry, I didn't catch that" / "Are you still there?").</p>
+            </div>
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm font-medium text-gray-300">Allow Barge-in</p>
+                <p className="text-xs text-gray-500">Let callers interrupt the agent (phone calls and test calls)</p>
+              </div>
+              <button
+                onClick={() => setBehavior({ ...behavior, allowInterrupts: !behavior.allowInterrupts })}
+                className={`relative w-12 h-6 rounded-full transition-all ${behavior.allowInterrupts ? 'bg-violet-600' : 'bg-gray-700'}`}
+              >
+                <div 
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform duration-200 ease-in-out"
+                  style={{ transform: behavior.allowInterrupts ? 'translateX(24px)' : 'translateX(0)' }}
+                ></div>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -165,84 +272,8 @@ export default function SetupForm({ section }: { section?: string } = {}) {
               />
             </div>
           </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
-              <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-                <i className="fa-solid fa-sliders text-violet-400"></i>
-                Call Parameters
-              </h3>
-              <div>
-                <label className="block text-sm font-medium text-gray-300 mb-1.5">
-                  Max Call Duration (minutes): {behavior.maxCallDuration}
-                </label>
-                <input
-                  type="range"
-                  min="5"
-                  max="30"
-                  value={behavior.maxCallDuration}
-                  onChange={(e) => setBehavior({ ...behavior, maxCallDuration: parseInt(e.target.value) })}
-                  className="w-full accent-violet-500"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-300 mb-1.5">
-                  Silence Timeout (seconds): {behavior.silenceTimeout}
-                </label>
-                <input
-                  type="range"
-                  min="3"
-                  max="15"
-                  value={behavior.silenceTimeout}
-                  onChange={(e) => setBehavior({ ...behavior, silenceTimeout: parseInt(e.target.value) })}
-                  className="w-full accent-violet-500"
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-medium text-gray-300">Allow Barge-in</p>
-                  <p className="text-xs text-gray-500">Let callers interrupt the agent</p>
-                </div>
-                <button
-                  onClick={() => setBehavior({ ...behavior, allowInterrupts: !behavior.allowInterrupts })}
-                  className={`relative w-12 h-6 rounded-full transition-all ${behavior.allowInterrupts ? 'bg-violet-600' : 'bg-gray-700'}`}
-                >
-                  <div 
-                    className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform duration-200 ease-in-out"
-                    style={{ transform: behavior.allowInterrupts ? 'translateX(24px)' : 'translateX(0)' }}
-                  ></div>
-                </button>
-              </div>
-            </div>
-
-            <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
-              <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-                <i className="fa-solid fa-face-smile text-violet-400"></i>
-                Personality
-              </h3>
-              <div className="space-y-3">
-                {[
-                  { id: 'professional', label: 'Professional', desc: 'Formal, concise, business-focused' },
-                  { id: 'friendly', label: 'Friendly', desc: 'Warm, conversational, approachable' },
-                  { id: 'casual', label: 'Casual', desc: 'Relaxed, humorous, personable' },
-                  { id: 'empathetic', label: 'Empathetic', desc: 'Understanding, patient, caring' },
-                ].map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => setBehavior({ ...behavior, personality: p.id })}
-                    className={`w-full text-left p-3 rounded-lg border transition-all ${
-                      behavior.personality === p.id
-                        ? 'border-violet-500 bg-violet-500/10'
-                        : 'border-gray-700 hover:border-gray-600'
-                    }`}
-                  >
-                    <p className="text-sm font-medium text-white">{p.label}</p>
-                    <p className="text-xs text-gray-400">{p.desc}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
+          <ResponseScriptsSettings />
+          <ScreeningSettings />
         </div>
       )}
 
@@ -318,7 +349,7 @@ export default function SetupForm({ section }: { section?: string } = {}) {
               value={knowledge.companyInfo ?? ''}
               onChange={(e) => setKnowledge({ ...knowledge, companyInfo: e.target.value })}
               rows={12}
-              placeholder={'Example:\nABC Store is a sanitary shop in Shahdara, Lahore.\nWe sell taps, sinks and showers from Faisal, Master and Steelline.\nWe offer free home delivery within Lahore on orders over Rs 5,000.\nAll taps carry a 5-year replacement warranty.\nReturns are accepted within 14 days with the original receipt.'}
+              placeholder={'Example:\nKingsbury Personnel is a UK recruitment agency.\nWe recruit nurses, registered managers, chefs, sous chefs, senior chefs and solicitors.\nWe place candidates in permanent, temporary and contract roles.\nRegistering with us is free for candidates.\nA consultant calls every new candidate within one working day to talk through suitable roles.\nCandidates need the right to work in the UK; nurses also need an active NMC PIN.'}
               className="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-3 text-sm text-white placeholder-gray-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none resize-y leading-relaxed"
             />
             <p className="text-xs text-gray-500 flex items-center gap-1.5">

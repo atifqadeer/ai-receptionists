@@ -146,7 +146,7 @@ export const pageTours: Record<string, Tour> = {
       { target: 'set-groups', title: 'Settings groups', body: 'System (company, language and AI model), Agent (voice, outbound agents, scripts and knowledge), Calling (your SIP account, inbound and outbound calling), Webhooks and GuardRails (call rules).' },
       { target: 'set-tabs', title: 'Tabs', body: 'Each group has its own tabs. The page remembers the last one you opened.' },
       { target: 'set-save', placement: 'left', title: 'How it saves', body: 'This note tells you how the current group is saved: some save with a button, some as you type.' },
-      { target: 'set-content', placement: 'top', title: 'Recommended first steps', body: '1. System › General: company name and language.  2. Agent › Agents Setup: the names your agents use.  3. Agent › Voice: the voice.  4. Agent › Behavior & Scripts.  5. Calling › SIP / VoIP Account to make and take real calls.' },
+      { target: 'set-content', placement: 'top', title: 'Recommended first steps', body: '1. System › General: company name and language.  2. Agent › Agents Setup: the names your agents use.  3. Agent › Voice: the voice.  4. Agent › Scripts.  5. Calling › SIP / VoIP Account to make and take real calls.' },
     ],
   },
 };

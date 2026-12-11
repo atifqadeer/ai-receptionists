@@ -113,17 +113,56 @@ export interface InboundCallDetail extends InboundCall {
 /** One applicant response during a call, saved by the agent. */
 export interface CallNote {
   at: string;
-  kind: 'question' | 'unanswered' | 'off_topic' | 'decision' | 'response' | 'silence' | 'unclear';
+  kind: 'question' | 'unanswered' | 'off_topic' | 'decision' | 'response' | 'silence' | 'unclear' | 'screening' | 'meeting' | 'referral';
   applicant: string;
   agent: string;
   interrupted: boolean;
 }
 
+// ---- Screening questions (Settings > Agent > Scripts) ----
+
+export type ScreeningRule = 'yes' | 'no' | 'min' | 'note';
+
+export interface ScreeningQuestion {
+  id: string;
+  label: string;        // short name, e.g. "NMC PIN"
+  ask: string;          // what the agent says
+  rule: ScreeningRule;  // yes/no/min: must pass; note: just recorded
+  need: string;         // what the role needs (said when they fail), e.g. "an active NMC PIN"
+  min: number;          // for rule "min": the lowest number that passes
+  enabled: boolean;
+}
+
+export interface ScreeningRole {
+  id: string;
+  name: string;         // e.g. "Nurse"
+  enabled: boolean;
+  match: string;        // words in the job title that pick this role, comma separated
+  questions: ScreeningQuestion[];
+}
+
+export interface ScreeningSetup { enabled: boolean; roles: ScreeningRole[] }
+
+export interface ScreeningAnswer {
+  id: string; label: string; question: string; answer: string; value: string | number;
+  rule: ScreeningRule; result: 'pass' | 'fail' | 'review' | 'noted';
+}
+
+export interface ScreeningProgress {
+  role: string;
+  answers: ScreeningAnswer[];
+  verdict: 'passed' | 'failed' | 'review' | null;
+  started?: boolean;
+}
+
+export type Campaign = 'applicants' | 'leads';
+
 export interface OutboundCall {
   id: string;
+  campaign?: Campaign;  // leads: the headhunting script (Settings › Agent › Lead Generation)
   source: string;
   batch?: string;
-  applicant: { applicant_id?: string; first_name?: string; last_name?: string; phone: string; email?: string };
+  applicant: { applicant_id?: string; first_name?: string; last_name?: string; phone: string; email?: string; postcode?: string };
   job: Record<string, string>;
   status: string;
   outcome: string | null;
@@ -140,6 +179,8 @@ export interface OutboundCall {
   error: string | null;
   transcript: Array<{ role: 'agent' | 'applicant'; text: string; interrupted?: boolean }>;
   notes?: CallNote[];
+  /** The conversation's progress; `screening` holds the screening answers. */
+  state?: { screening?: ScreeningProgress } & Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
@@ -342,11 +383,12 @@ export const outboundApi = {
   crmStatus: () => call<CrmStatus>('/api/outbound/crm/status'),
   crmResend: () => call<{ tried: number; sent: number; failed: number; status: CrmStatus }>('/api/outbound/crm/resend', { method: 'POST' }),
   list: () => call<CallsResponse>('/api/outbound/calls'),
-  uploadCsv: (file: File) => {
+  /** campaign: for rows without a Campaign column ('applicants' or 'leads'). */
+  uploadCsv: (file: File, campaign: Campaign = 'applicants') => {
     const form = new FormData();
     form.append('file', file);
     return call<{ added: number; skipped: any[]; rejected: Array<{ row: number; reason: string; name: string }> }>(
-      '/api/outbound/upload-csv', { method: 'POST', body: form });
+      `/api/outbound/upload-csv?campaign=${campaign}`, { method: 'POST', body: form });
   },
   /** agentId: the Outbound Agent to make the call; '' = the agents take turns. */
   dial: (id: string, agentId = '') => call<OutboundCall>(`/api/outbound/calls/${id}/dial`, { method: 'POST', body: JSON.stringify({ agent_id: agentId }) }),
@@ -357,4 +399,70 @@ export const outboundApi = {
   preview: (id: string, body: { reset?: boolean; message?: string }) =>
     call<{ reply: string; ended: boolean; outcome: string | null }>(`/api/outbound/calls/${id}/preview`, { method: 'POST', body: JSON.stringify(body) }),
   get templateUrl() { return withToken(`${API_BASE}/api/outbound/template.csv`); },
+};
+
+// Screening questions per role (python-backend app/services/screening.py).
+export const screeningApi = {
+  get: () => call<ScreeningSetup>('/api/screening'),
+  save: (s: ScreeningSetup) => call<ScreeningSetup>('/api/screening', { method: 'PUT', body: JSON.stringify(s) }),
+  /** How the agent would read `answer` for a question with this rule. */
+  check: (rule: ScreeningRule, min: number, answer: string) =>
+    call<{ value: string | number; result: 'pass' | 'fail' | 'noted' | 'unclear' }>(
+      '/api/screening/check', { method: 'POST', body: JSON.stringify({ rule, min, answer }) }),
+};
+
+// ---- Response scripts (Settings > Agent > Scripts): interested / not interested / objections ----
+
+export interface ObjectionScript {
+  id: string;
+  label: string;     // e.g. "Pay too low"
+  match: string;     // phrases that mean this objection, comma separated
+  reply: string;     // the rebuttal the agent gives
+  enabled: boolean;
+}
+
+export interface ResponseScripts {
+  interested: string;
+  not_interested: string;
+  unsure: string;
+  objections: ObjectionScript[];
+}
+
+export const responseScriptsApi = {
+  get: () => call<ResponseScripts>('/api/screening/responses'),
+  save: (s: ResponseScripts) => call<ResponseScripts>('/api/screening/responses', { method: 'PUT', body: JSON.stringify(s) }),
+  /** The objection script a sentence would trigger, if any. */
+  check: (text: string) =>
+    call<{ objection: ObjectionScript | null }>('/api/screening/responses/check', { method: 'POST', body: JSON.stringify({ text }) }),
+};
+
+// ---- Lead Generation (Settings › Agent › Lead Generation): the headhunting call script ----
+
+export interface LeadQuestion {
+  id: string; label: string; ask: string;
+  rule: ScreeningRule; need: string; min: number; enabled: boolean;
+  on_fail: 'end' | 'follow_up';   // follow_up: not a fail, a recruiter checks (e.g. sponsorship)
+  fail_line: string;               // what the agent says when the answer doesn't meet the rule
+}
+
+export interface LeadCampaign {
+  enabled: boolean;
+  role: string;
+  opening: string;
+  not_interested_retry: string;
+  not_interested_final: string;
+  not_interested_dnc: boolean;
+  no_nursing_homes_match: string;
+  no_nursing_homes_ask: string;
+  bad_experience_reply: string;
+  no_nursing_homes_final: string;
+  before_questions: string;
+  questions: LeadQuestion[];
+  transfer_line: string;
+  no_transfer_line: string;
+}
+
+export const leadCampaignApi = {
+  get: () => call<LeadCampaign>('/api/screening/leads'),
+  save: (s: LeadCampaign) => call<LeadCampaign>('/api/screening/leads', { method: 'PUT', body: JSON.stringify(s) }),
 };

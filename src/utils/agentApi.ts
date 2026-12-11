@@ -9,7 +9,7 @@ export const API_BASE: string =
 
 export interface AgentSettings {
   identity: { agentName?: string; companyName?: string; language?: string; voice?: string };
-  behavior: { greeting?: string; farewell?: string; allowInterrupts?: boolean; personality?: string };
+  behavior: { greeting?: string; farewell?: string; allowInterrupts?: boolean; personality?: string; silenceTimeout?: number };
   knowledge: {
     businessHours?: string;
     phone?: string;
@@ -38,6 +38,36 @@ async function request<T>(path: string, init: RequestInit, timeoutMs = 20000): P
   }
 }
 
+// Max Call Duration (Agent Setup > Call Parameters) is the longest call,
+// kept by the backend in two places: Call Rules' max_call_minutes (job
+// calls, dial pad) and the Inbound line's max_minutes (incoming calls).
+// It is read from and saved straight to both, never from the browser copy.
+export async function getMaxCallMinutes(): Promise<{ outbound: number; inbound: number } | null> {
+  try {
+    const [rules, tel] = await Promise.all([
+      request<{ rules: { max_call_minutes: number } }>('/api/call-rules', { method: 'GET' }, 8000),
+      request<{ inbound?: { max_minutes?: number } }>('/api/telephony/settings', { method: 'GET' }, 8000),
+    ]);
+    const outbound = Number(rules.rules.max_call_minutes) || 10;
+    return { outbound, inbound: Number(tel.inbound?.max_minutes) || outbound };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveMaxCallMinutes(minutes: number): Promise<boolean> {
+  const m = Math.max(1, Math.min(60, Math.round(minutes)));
+  try {
+    await Promise.all([
+      request('/api/call-rules', { method: 'PUT', body: JSON.stringify({ max_call_minutes: m }) }, 8000),
+      request('/api/telephony/settings', { method: 'PUT', body: JSON.stringify({ inbound: { max_minutes: m } }) }, 8000),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Send the Agent Setup data (stored in the browser) to the backend, so
 // the agent answers from what the user actually entered. Returns false
 // when the backend is not reachable.
@@ -54,6 +84,7 @@ export async function syncAgentSettings({ identity, behavior, knowledge }: Agent
         farewell: behavior.farewell,
         personality: behavior.personality || 'professional',
         allow_interrupts: behavior.allowInterrupts !== false,
+        silence_timeout: behavior.silenceTimeout || 8,
         knowledge_base: {
           business_hours: knowledge.businessHours || '',
           phone: knowledge.phone || '',

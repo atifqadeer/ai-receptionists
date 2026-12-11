@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { outboundApi, CallsResponse, OutboundCall, CallNote, CrmStatus } from '../utils/outboundApi';
+import { outboundApi, Campaign, CallsResponse, OutboundCall, CallNote, CrmStatus } from '../utils/outboundApi';
 import { STATUS_STYLE, OUTCOME_STYLE, statusLabel, outcomeLabel } from '../utils/callStatus';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import AgentPicker, { useAgentChoices } from './AgentPicker';
@@ -20,6 +20,8 @@ export default function OutboundCalls() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [uploading, setUploading] = useState(false);
+  // Which script the uploaded contacts get (rows with a Campaign column keep theirs).
+  const [campaign, setCampaign] = useState<Campaign>('applicants');
   const [transcriptOf, setTranscriptOf] = useState<OutboundCall | null>(null);
   const [previewOf, setPreviewOf] = useState<OutboundCall | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -149,7 +151,7 @@ export default function OutboundCalls() {
     setUploading(true);
     setNotice(null);
     try {
-      const r = await outboundApi.uploadCsv(file);
+      const r = await outboundApi.uploadCsv(file, campaign);
       const parts = [`${r.added} contact${r.added === 1 ? '' : 's'} added`];
       if (r.skipped.length) parts.push(`${r.skipped.length} already queued`);
       if (r.rejected.length) parts.push(`${r.rejected.length} rejected (${r.rejected.slice(0, 3).map((x) => `row ${x.row}: ${x.reason}`).join('; ')})`);
@@ -287,6 +289,17 @@ export default function OutboundCalls() {
           <a href={outboundApi.templateUrl} className="inline-flex items-center gap-2 text-sm text-violet-300 hover:text-violet-200">
             <i className="fa-solid fa-download"></i>Download the CSV template
           </a>
+          <div className="grid grid-cols-2 gap-2">
+            {([['applicants', 'Applicants', 'People who applied: the job call with its screening questions'],
+               ['leads', 'Leads (headhunting)', "People who haven't applied: the leads script"]] as [Campaign, string, string][]).map(([id, title, desc]) => (
+              <button key={id} type="button" onClick={() => setCampaign(id)}
+                className={`text-left p-3 rounded-lg border text-sm ${campaign === id ? 'border-violet-500 bg-violet-600/10 text-white' : 'border-gray-700 text-gray-400 hover:border-gray-600'}`}>
+                <i className={`fa-solid ${campaign === id ? 'fa-circle-dot text-violet-400' : 'fa-circle text-gray-600'} mr-2`}></i>{title}
+                <span className="block text-xs text-gray-500 mt-1">{desc}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500">A <strong className="text-gray-400">Campaign</strong> column in the CSV (applicants / leads) overrides this per row. Leads may leave Job Title empty; add a <strong className="text-gray-400">Postcode</strong> column so the agent can confirm it.</p>
           <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={(e) => onUpload(e.target.files?.[0])} />
           <button onClick={() => fileRef.current?.click()} disabled={uploading}
             className="w-full border-2 border-dashed border-gray-700 hover:border-violet-500 rounded-xl py-8 text-gray-400 hover:text-violet-300 transition-all disabled:opacity-50">
@@ -362,7 +375,9 @@ export default function OutboundCalls() {
                       <div className="text-xs text-gray-400">{c.applicant.phone}</div>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="text-gray-200">{c.job.job_title}</div>
+                      <div className="text-gray-200">{c.job.job_title}
+                        {c.campaign === 'leads' && <span className="ml-2 text-[10px] uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">Lead</span>}
+                      </div>
                       <div className="text-xs text-gray-400">{[c.job.employer, c.job.location, c.job.salary].filter(Boolean).join(' · ')}</div>
                     </td>
                     <td className="px-4 py-3">
@@ -379,11 +394,12 @@ export default function OutboundCalls() {
                     <td className="px-4 py-3">
                       {c.outcome ? <span className={`text-xs px-2 py-0.5 rounded-full ${OUTCOME_STYLE[c.outcome] || OUTCOME_STYLE.unknown}`}>{outcomeLabel(c.outcome)}</span> : <span className="text-gray-600">—</span>}
                       {c.send_details && <div className="text-xs text-gray-400 mt-1"><i className="fa-regular fa-envelope mr-1"></i>send details</div>}
+                      <ScreeningBadge call={c} />
                       {c.transfer?.status === 'transferred' && (
                         <div className="text-xs text-emerald-300/90 mt-1"><i className="fa-solid fa-right-left mr-1"></i>put through to {c.transfer.label}</div>
                       )}
                       {c.transfer?.status === 'callback' && (
-                        <div className="text-xs text-sky-300/80 mt-1" title={c.transfer.reason}><i className="fa-solid fa-phone-volume mr-1"></i>all busy: callback {c.transfer.when || 'office hours'}</div>
+                        <div className="text-xs text-sky-300/80 mt-1" title={c.transfer.reason}><i className="fa-solid fa-phone-volume mr-1"></i>{/screening/.test(c.transfer.reason || '') ? 'recruiter to call back' : 'all busy: callback'} {c.transfer.when || 'office hours'}</div>
                       )}
                       {c.transfer?.status === 'callback_declined' && (
                         <div className="text-xs text-gray-400 mt-1" title={c.transfer.reason}><i className="fa-solid fa-phone-slash mr-1"></i>all busy: no callback wanted</div>
@@ -441,6 +457,7 @@ export default function OutboundCalls() {
       {transcriptOf && (
         <Modal title={`Call notes: ${transcriptOf.applicant.first_name || transcriptOf.applicant.phone}`} onClose={() => setTranscriptOf(null)}>
           <div className="overflow-y-auto">
+            <ScreeningAnswers call={transcriptOf} />
             <CallNotes notes={transcriptOf.notes || []} />
             {transcriptOf.transcript.length > 0 && (
               <>
@@ -478,7 +495,69 @@ const NOTE_KIND: Record<CallNote['kind'], { label: string; style: string }> = {
   response: { label: 'Response', style: 'bg-violet-500/15 text-violet-300' },
   silence: { label: 'Response', style: 'bg-violet-500/15 text-violet-300' },
   unclear: { label: 'Unclear, asked to repeat', style: 'bg-orange-500/15 text-orange-300' },
+  screening: { label: 'Screening answer', style: 'bg-teal-500/15 text-teal-300' },
+  meeting: { label: 'Meeting request', style: 'bg-emerald-500/15 text-emerald-300' },
+  referral: { label: 'Referral offer', style: 'bg-pink-500/15 text-pink-300' },
 };
+
+const VERDICT: Record<string, { label: string; style: string; icon: string }> = {
+  passed: { label: 'Screening passed', style: 'bg-emerald-500/15 text-emerald-300', icon: 'fa-circle-check' },
+  failed: { label: 'Screening failed', style: 'bg-amber-500/15 text-amber-300', icon: 'fa-circle-xmark' },
+  review: { label: 'Screening: check answers', style: 'bg-sky-500/15 text-sky-300', icon: 'fa-circle-question' },
+  asking: { label: 'Screening not finished', style: 'bg-gray-700/60 text-gray-300', icon: 'fa-hourglass-half' },
+};
+
+const verdictOf = (c: OutboundCall) => {
+  const sc = c.state?.screening;
+  if (!sc || !(sc.started || sc.answers?.length)) return null;
+  return VERDICT[sc.verdict || 'asking'];
+};
+
+// On the call list: how the screening went (Settings > Agent > Scripts).
+function ScreeningBadge({ call }: { call: OutboundCall }) {
+  const v = verdictOf(call);
+  if (!v) return null;
+  return <div className="mt-1"><span className={`text-[11px] px-1.5 py-0.5 rounded ${v.style}`}><i className={`fa-solid ${v.icon} mr-1`}></i>{v.label}</span></div>;
+}
+
+const RESULT: Record<string, { label: string; style: string }> = {
+  pass: { label: 'Passed', style: 'text-emerald-300' },
+  fail: { label: 'Failed', style: 'text-amber-300 font-semibold' },
+  review: { label: 'Unclear', style: 'text-sky-300' },
+  noted: { label: '', style: '' },
+};
+
+// In the call notes: every screening answer, for the recruiter.
+function ScreeningAnswers({ call }: { call: OutboundCall }) {
+  const sc = call.state?.screening;
+  const v = verdictOf(call);
+  if (!sc || !v) return null;
+  return (
+    <div className="px-5 pt-5">
+      <div className="flex items-center gap-2 mb-2">
+        <span className="text-xs uppercase tracking-wide text-gray-500">Screening ({sc.role})</span>
+        <span className={`text-[11px] px-1.5 py-0.5 rounded ${v.style}`}><i className={`fa-solid ${v.icon} mr-1`}></i>{v.label}</span>
+      </div>
+      {sc.answers.length === 0 ? (
+        <p className="text-sm text-gray-500">No answers recorded yet.</p>
+      ) : (
+        <table className="w-full text-sm">
+          <tbody className="divide-y divide-gray-800">
+            {sc.answers.map((a) => (
+              <tr key={a.id}>
+                <td className="py-1.5 pr-3 text-gray-400 align-top whitespace-nowrap">{a.label}</td>
+                <td className="py-1.5 text-white">
+                  {a.rule === 'note' ? a.answer : <>{String(a.value)} <span className="text-gray-500">("{a.answer}")</span></>}
+                </td>
+                <td className={`py-1.5 pl-3 text-xs text-right align-top whitespace-nowrap ${RESULT[a.result]?.style || ''}`}>{RESULT[a.result]?.label}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
 
 // What the contact said during the call, one note per response.
 function CallNotes({ notes }: { notes: CallNote[] }) {

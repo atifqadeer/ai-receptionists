@@ -128,7 +128,30 @@ def _clean_agent(src: dict) -> dict:
             "daily_limit": _limit(src.get("daily_limit", DEFAULT_AGENT["daily_limit"]), "daily call limit"),
             "busy_minutes": min(_limit(src.get("busy_minutes", 0), "busy time"), 240),
             "transfer_on_interest": bool(src.get("transfer_on_interest", True)),
-            **_clean_hours(src, DEFAULT_AGENT), "extensions": [_clean_extension(e) for e in exts]}
+            **_clean_hours(src, DEFAULT_AGENT), "extensions": [_clean_extension(e) for e in exts],
+            "company_hours": _uses_company_hours(src)}
+
+
+def _company_window() -> dict:
+    """Settings > Calling > Outbound Calling: the company's calling hours and days."""
+    from app.services import telephony
+    s = telephony.load_settings()
+    return {"hours_start": s.get("calling_hours_start") or "00:00", "hours_end": s.get("calling_hours_end") or "23:59",
+            "days": s.get("calling_days") or [0, 1, 2, 3, 4]}
+
+
+def _uses_company_hours(a: dict) -> bool:
+    """company_hours: the agent calls whenever the company calling hours allow
+    (no hours of its own). Agents saved before this option: on when their own
+    hours cover the company's anyway (so nothing changes for them)."""
+    if "company_hours" in a:
+        return bool(a["company_hours"])
+    try:
+        w = _company_window()
+        return (str(a.get("hours_start") or "00:00") <= w["hours_start"] and
+                str(a.get("hours_end") or "23:59") >= w["hours_end"] and set(w["days"]) <= set(a.get("days") or []))
+    except Exception:
+        return True
 
 
 # The default agent: always there and first in the list, can't be removed
@@ -169,6 +192,8 @@ def get() -> dict:
     ref = {**DEFAULTS["referral"], **(doc.get("referral") or {})}
     vm = {**DEFAULTS["voicemail"], **(doc.get("voicemail") or {})}
     agents, changed = _with_default(list(doc.get("agents") or []))
+    for a in agents:
+        a.setdefault("company_hours", _uses_company_hours(a))
     if changed:
         with _lock:
             store.put_doc(_DOC, {**doc, "agents": agents, "referral": ref})
@@ -271,19 +296,26 @@ def _open(item: dict, now: datetime) -> bool:
     return now.weekday() in item.get("days", []) and item["hours_start"] <= now.strftime("%H:%M") < item["hours_end"]
 
 
-def why_unavailable(item: dict, used: int, now: Optional[datetime] = None) -> str:
-    """"" when the agent / extension can take a call now, else why not."""
+def why_unavailable(item: dict, used: int, now: Optional[datetime] = None, by_hand: bool = False) -> str:
+    """"" when the agent / extension can take a call now, else why not.
+    by_hand: a dial-pad call, never limited by the company calling hours."""
     now = now or _now_local()
     if not item.get("enabled", True):
         return "switched off"
-    if not _open(item, now):
+    if item.get("company_hours"):
+        if not by_hand:
+            from app.services import telephony
+            if not telephony.within_calling_hours(telephony.load_settings(), now):
+                w = _company_window()
+                return f"outside the company calling hours ({w['hours_start']}-{w['hours_end']})"
+    elif not _open(item, now):
         return f"outside its hours ({item['hours_start']}-{item['hours_end']})"
     if item.get("daily_limit") and used >= item["daily_limit"]:
         return f"daily limit of {item['daily_limit']} reached"
     return ""
 
 
-def pick_agent(agent_id: str = "") -> tuple:
+def pick_agent(agent_id: str = "", by_hand: bool = False) -> tuple:
     """(agent, "") for the next call, taking the agents in turn and counting
     the call; (None, why) when agents exist but none may call now; (None, "")
     when no agents are set up (use the Agent Setup name).
@@ -298,7 +330,7 @@ def pick_agent(agent_id: str = "") -> tuple:
             return None, "The chosen outbound agent no longer exists (Settings › Agent › Agents Setup)"
         with _lock:
             c = _counts()
-            why = why_unavailable(a, int(c["agents"].get(a["id"], 0)), now)
+            why = why_unavailable(a, int(c["agents"].get(a["id"], 0)), now, by_hand)
             if why:
                 return None, f"{a['name']} can't call now: {why}"
             c["agents"][a["id"]] = int(c["agents"].get(a["id"], 0)) + 1

@@ -38,7 +38,7 @@ PROVIDERS = {
             {"key": "account_sid", "label": "Account SID", "placeholder": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},
             {"key": "auth_token", "label": "Auth Token", "secret": True},
         ],
-        "voice": "Polly.Amy",
+        "voice": "Polly.Amy-Neural",     # Amazon Polly neural: natural, human-sounding
     },
     "signalwire": {
         "name": "SignalWire",
@@ -47,7 +47,7 @@ PROVIDERS = {
             {"key": "project_id", "label": "Project ID"},
             {"key": "api_token", "label": "API Token", "secret": True},
         ],
-        "voice": "Polly.Amy",
+        "voice": "Polly.Amy-Neural",     # Amazon Polly neural: natural, human-sounding
     },
     "telnyx": {
         "name": "Telnyx",
@@ -286,37 +286,68 @@ def _voice(settings: dict) -> str:
     return settings.get("voice") or PROVIDERS.get(settings.get("provider"), {}).get("voice", "")
 
 
+def _rate() -> float:
+    try:
+        from app.services import voice as voice_engine
+        return voice_engine.speaking_rate()
+    except Exception:
+        return 1.0
+
+
+def _say_body(text: str, voice: str) -> str:
+    """The inside of a <Say>: the text, slowed or sped up with SSML
+    <prosody> to the saved speaking rate (Polly and Google voices only)."""
+    body = escape(for_speech(text))
+    rate = _rate()
+    if rate != 1.0 and voice.lower().startswith(("polly.", "google.")):
+        body = f'<prosody rate="{round(rate * 100)}%">{body}</prosody>'
+    return body
+
+
+def _talk_text(text: str) -> str:
+    """Vonage talk text, as SSML when the speaking rate isn't 1."""
+    rate = _rate()
+    if rate == 1.0:
+        return for_speech(text)
+    return f'<speak><prosody rate="{round(rate * 100)}%">{escape(for_speech(text))}</prosody></speak>'
+
+
 def say_and_listen(settings: dict, text: str, action_url: str, no_input_url: str) -> tuple:
     """(body, media_type) that speaks `text` and posts the caller's reply
-    to action_url; if the caller says nothing, no_input_url is requested."""
+    to action_url; if the caller says nothing, no_input_url is requested.
+    Agent Setup's Silence Timeout is how long the caller has to start
+    answering; with Allow Barge-in off, they can't talk over the agent."""
+    from app.services import call_rules
+    behavior = call_rules.agent_behavior()
+    wait, barge = behavior["silence_timeout"], behavior["allow_interrupts"]
     lang = settings.get("language") or "en-GB"
     if settings.get("provider") == "vonage":
         ncco = [
-            {"action": "talk", "text": for_speech(text), "language": lang, "bargeIn": True},
+            {"action": "talk", "text": _talk_text(text), "language": lang, "bargeIn": barge},
             {"action": "input", "type": ["speech"], "eventUrl": [action_url], "eventMethod": "POST",
-             "speech": {"language": lang, "endOnSilence": 1.5, "maxDuration": 30}},
+             "speech": {"language": lang, "endOnSilence": 1.5, "maxDuration": 30, "startTimeout": wait}},
         ]
         return json.dumps(ncco), "application/json"
     voice = _voice(settings)
     voice_attr = f' voice="{escape(voice)}"' if voice else ""
-    xml = (
-        '<?xml version="1.0" encoding="UTF-8"?><Response>'
-        f'<Gather input="speech" action="{escape(action_url)}" method="POST" speechTimeout="auto" '
-        f'timeout="6" language="{escape(lang)}">'
-        f'<Say{voice_attr} language="{escape(lang)}">{escape(for_speech(text))}</Say></Gather>'
-        f'<Redirect method="POST">{escape(no_input_url)}</Redirect></Response>'
-    )
+    say = f'<Say{voice_attr} language="{escape(lang)}">{_say_body(text, voice)}</Say>'
+    gather = (f'<Gather input="speech" action="{escape(action_url)}" method="POST" speechTimeout="auto" '
+              f'timeout="{wait}" language="{escape(lang)}">')
+    # Inside <Gather> the caller can talk over the <Say>; before it, they can't.
+    xml = ('<?xml version="1.0" encoding="UTF-8"?><Response>'
+           + (gather + say + '</Gather>' if barge else say + gather + '</Gather>')
+           + f'<Redirect method="POST">{escape(no_input_url)}</Redirect></Response>')
     return xml, "application/xml"
 
 
 def say_and_hangup(settings: dict, text: str) -> tuple:
     lang = settings.get("language") or "en-GB"
     if settings.get("provider") == "vonage":
-        return json.dumps([{"action": "talk", "text": for_speech(text), "language": lang}]), "application/json"
+        return json.dumps([{"action": "talk", "text": _talk_text(text), "language": lang}]), "application/json"
     voice = _voice(settings)
     voice_attr = f' voice="{escape(voice)}"' if voice else ""
     xml = ('<?xml version="1.0" encoding="UTF-8"?><Response>'
-           f'<Say{voice_attr} language="{escape(lang)}">{escape(for_speech(text))}</Say><Hangup/></Response>')
+           f'<Say{voice_attr} language="{escape(lang)}">{_say_body(text, voice)}</Say><Hangup/></Response>')
     return xml, "application/xml"
 
 

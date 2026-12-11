@@ -3,6 +3,7 @@ import Settings from './Settings';
 import CallRules from './CallRules';
 import LanguageSettings from './LanguageSettings';
 import OutboundAgents from './OutboundAgents';
+import LeadCampaignSettings from './LeadCampaignSettings';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 
 // One Settings page for everything: system settings, the agent (voice,
@@ -31,7 +32,8 @@ const GROUPS: Group[] = [
       { id: 'agents', label: 'Agents Setup', icon: 'fa-users', note: 'Saved with Save agents.' },
       { id: 'referral', label: 'Referral Offer', icon: 'fa-gift', note: 'Saved with Save referral offer.' },
       { id: 'voicemail', label: 'Voicemail', icon: 'fa-voicemail', note: 'Saved with Save voicemail.' },
-      { id: 'behavior', label: 'Behavior & Scripts', icon: 'fa-comments' },
+      { id: 'behavior', label: 'Scripts', icon: 'fa-comments', note: 'Scripts: Save Configuration. Screening questions: their own Save button.' },
+      { id: 'leads', label: 'Lead Generation', icon: 'fa-bullseye', note: 'Saved with Save leads script.' },
       { id: 'knowledge', label: 'Knowledge Base', icon: 'fa-book' },
       { id: 'languages', label: 'Languages', icon: 'fa-language' },
     ],
@@ -43,7 +45,7 @@ const GROUPS: Group[] = [
       { id: 'provider', label: 'SIP / VoIP Account', icon: 'fa-server' },
       { id: 'inbound', label: 'Inbound Calls', icon: 'fa-headset' },
       { id: 'rules', label: 'Outbound Calling', icon: 'fa-clock' },
-      { id: 'voice', label: 'Call Voice', icon: 'fa-microphone-lines' },
+      { id: 'callparams', label: 'Call Parameters', icon: 'fa-sliders', note: 'Max call duration saves instantly; the rest with Save Configuration.' },
     ],
   },
   {
@@ -59,7 +61,7 @@ const GROUPS: Group[] = [
 ];
 
 // Tabs drawn by the Agents Setup component (they save on their own).
-const AGENT_TABS = ['agents', 'referral', 'voicemail'];
+const AGENT_TABS = ['agents', 'referral', 'voicemail', 'leads'];
 
 export default function SettingsHub() {
   const [groupId, setGroupId] = useLocalStorage('settings-hub-group', 'system');
@@ -152,6 +154,7 @@ export default function SettingsHub() {
         {group.id === 'agent' && tab.id === 'agents' && <OutboundAgents key="agents" />}
         {group.id === 'agent' && tab.id === 'referral' && <OutboundAgents key="referral" part="referral" />}
         {group.id === 'agent' && tab.id === 'voicemail' && <OutboundAgents key="voicemail" part="voicemail" />}
+        {group.id === 'agent' && tab.id === 'leads' && <LeadCampaignSettings />}
         {group.id === 'agent' && tab.id === 'languages' && <LanguageSettings />}
         {group.id === 'automation' && <CallRules />}
         {group.id === 'system' && <Settings section={tab.id} />}

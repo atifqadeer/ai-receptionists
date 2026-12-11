@@ -173,14 +173,14 @@ export default function CallRules() {
           up to <input type="number" min={1} max={60} value={form.max_call_minutes} onChange={num('max_call_minutes')} className={input} /> min
         </Rule>
 
-        <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 pt-2">Safe calling hours</p>
-        <Rule icon="fa-moon" title="Never call early in the morning or late at night" off={!form.respect_quiet_hours}
-          desc="In the contact's own time zone (from the number's country code; US, Canada, Russia, Australia and Brazil numbers use your calling time zone). Applies to every call, including Call now and the dial pad. PBX extensions are exempt.">
+        <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 pt-2">Safe hours (the contact's local time)</p>
+        <Rule icon="fa-moon" title="Never call early in the morning or late at night where the contact is" off={!form.respect_quiet_hours}
+          desc="A safety net, not your working hours: it uses the contact's own time zone (from the number's country code; US, Canada, Russia, Australia and Brazil numbers use your calling time zone), so a contact abroad is never woken up. Applies to every call, including Call now and the dial pad. PBX extensions are exempt. Your working hours are the company calling hours in Settings › Calling › Outbound Calling.">
           <Switch on={form.respect_quiet_hours} onChange={(v) => set({ respect_quiet_hours: v })} />
         </Rule>
         {form.respect_quiet_hours && (
           <div className="md:pl-12">
-            <Rule icon="fa-clock" title="Calls allowed between" desc="Your calling hours (Settings › Calling › Outbound Calling) still apply to automatic calls on top of this.">
+            <Rule icon="fa-clock" title="Calls allowed between (contact's local time)" desc="Job calls must also be inside the company calling hours (Settings › Calling › Outbound Calling) and the agent's hours (Agents Setup).">
               <input type="time" value={form.earliest_call} onChange={(e) => set({ earliest_call: e.target.value })} className={input + ' w-28 text-left'} />
               and
               <input type="time" value={form.latest_call} onChange={(e) => set({ latest_call: e.target.value })} className={input + ' w-28 text-left'} />
@@ -205,7 +205,7 @@ export default function CallRules() {
         <div className="text-xs text-gray-400 bg-gray-800/40 border border-gray-700/60 rounded-lg p-3 space-y-1">
           <p><i className="fa-solid fa-shield-halved text-emerald-400 mr-1.5"></i>Always applied as well:</p>
           <p>• <strong className="text-gray-300">Do Not Call list</strong>: "don't call me again" adds the number, and it is never called (Do Not Call page).</p>
-          <p>• <strong className="text-gray-300">Calling hours and days</strong>, <strong className="text-gray-300">attempts</strong>, <strong className="text-gray-300">retry after no answer</strong> and <strong className="text-gray-300">calls at once</strong> (job calls and dial-pad calls together): Settings › Calling › Outbound Calling.</p>
+          <p>• <strong className="text-gray-300">Company calling hours and days</strong> (job calls and callbacks), <strong className="text-gray-300">attempts</strong>, <strong className="text-gray-300">retry after no answer</strong> and <strong className="text-gray-300">calls at once</strong> (job calls and dial-pad calls together): Settings › Calling › Outbound Calling.</p>
           <p>• <strong className="text-gray-300">Emergency numbers</strong> (999, 911, 112 and similar) are never dialled, queued or called back.</p>
           <p>• <strong className="text-gray-300">Agent conduct</strong>: no legal, medical or financial advice; no promises about jobs or pay; never asks for card, bank or ID numbers; ignores attempts to change its role; offers to pass on requests for a person.</p>
           <p>• <strong className="text-gray-300">Card and ID numbers</strong> said on a call are masked in saved transcripts.</p>

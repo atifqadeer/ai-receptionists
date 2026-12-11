@@ -37,7 +37,7 @@ from typing import Callable, Optional
 
 from loguru import logger
 
-from app.services import spoken_numbers
+from app.services import call_rules, spoken_numbers
 from app.services import voice as voice_engine
 from app.services.speakable import for_speech
 
@@ -70,10 +70,10 @@ RING_TIMEOUT = 45          # seconds to wait for an answer
 CLOUD_STT_BUDGET = 1.2     # seconds cloud speech-to-text may take before Whisper on this PC is used
 CLOUD_STT_MAX = 4.0        # ...when there is no local Whisper to fall back on
 CLOUD_STT_SLOW = 2         # slow cloud answers in one call before it switches to local for good
-LISTEN_START_TIMEOUT = 8   # seconds of silence before "didn't catch that"
+LISTEN_START_TIMEOUT = 8   # seconds of silence before "didn't catch that" (Agent Setup's Silence Timeout wins)
 LISTEN_MAX = 20            # longest single answer, seconds
-END_OF_SPEECH = 0.8        # silence that ends an answer, seconds
-END_AFTER_FINAL = 0.6      # ...once the recogniser has already closed the sentence
+END_OF_SPEECH = 1.0        # silence that ends an answer, seconds (the saved "reply pause" wins)
+END_AFTER_FINAL = 0.75     # ...once the recogniser has already closed the sentence (0.75 x that)
 FRAME = 160                # 20 ms of 8 kHz audio
 TTS_RATE = 0               # Windows voice speed, -10..10 (0 = the voice's natural pace)
 
@@ -192,7 +192,9 @@ def agent_voice_gender() -> str:
 def synthesize(text: str, language: str = "en-GB", voice: str = "") -> bytes:
     """Speech for `text` as 8 kHz G.711 µ-law, the line format (see _fix_pyvoip_audio)."""
     gender = agent_voice_gender()
-    key = (text, language, voice, gender, TTS_RATE)
+    # The saved speaking rate (0.7-1.2) as a Windows rate step (about 10 % each).
+    rate = TTS_RATE + round((voice_engine.speaking_rate() - 1.0) * 10)
+    key = (text, language, voice, gender, rate)
     with _tts_lock:
         if key in _tts_cache:
             return _tts_cache[key]
@@ -200,7 +202,7 @@ def synthesize(text: str, language: str = "en-GB", voice: str = "") -> bytes:
         txt, wav = os.path.join(tmp, "say.txt"), os.path.join(tmp, "say.wav")
         Path(txt).write_text(for_speech(text), encoding="utf-8")
         env = {**os.environ, "TTS_IN": txt, "TTS_OUT": wav, "TTS_LANG": language or "en-GB",
-               "TTS_RATE": str(TTS_RATE), "TTS_GENDER": gender,
+               "TTS_RATE": str(rate), "TTS_GENDER": gender,
                "TTS_VOICE": "" if (voice or "").lower().startswith("polly.") else (voice or "")}
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _TTS_SCRIPT],
                            env=env, capture_output=True, timeout=60)
@@ -242,7 +244,7 @@ class Speech:
             which = (voice_engine.elevenlabs_voice(s), s["elevenlabs"].get("tts_model"))
         else:
             which = (s["cartesia"].get("voice_id"), s["cartesia"].get("tts_model"), s["cartesia"].get("speed"))
-        self.key = (self.engine, which, text)
+        self.key = (self.engine, which, voice_engine.speaking_rate(s), text)
         with _tts_lock:
             cached = _tts_cache.get(self.key) if self.engine != "windows" else None
         if cached is not None:
@@ -1173,6 +1175,8 @@ class SipCallSession(threading.Thread):
         over the agent, the agent stops and this returns the recogniser
         holding their words so far (listen() carries on with it); otherwise
         returns None once the agent has finished."""
+        # Agent Setup > Call Parameters > Allow Barge-in: off, the agent always finishes.
+        interruptible = interruptible and call_rules.agent_behavior()["allow_interrupts"]
         speech = Speech(text, self.settings.get("language") or "en-GB", self.settings.get("voice") or "")
         speech.first.wait(timeout=20)
         if not self._answered():
@@ -1304,6 +1308,10 @@ class SipCallSession(threading.Thread):
         voice_to = len(audio)                # where it last had voice
         partial, partial_words, closed = "", 0, False
         gate = self._gate()
+        # How long they must be quiet before the answer is taken as finished.
+        end_of_speech = voice_engine.reply_pause()
+        end_after_final = round(end_of_speech * END_AFTER_FINAL / END_OF_SPEECH, 2)
+        start_timeout = call_rules.agent_behavior()["silence_timeout"]
         self.audit.event("listening", after_barge_in=bool(barge), noise_floor=gate.floor,
                          voice_threshold=round(gate.threshold()))
         while self._answered() and not self.transfer_request:
@@ -1331,9 +1339,9 @@ class SipCallSession(threading.Thread):
                 heard, last_voice = True, self.clock
                 voice_to = len(audio)
             now = self.clock
-            if (not heard and now - start > LISTEN_START_TIMEOUT) or now - start > LISTEN_MAX \
-                    or (heard and now - last_voice > END_OF_SPEECH) \
-                    or (heard and closed and said and now - last_voice > END_AFTER_FINAL):
+            if (not heard and now - start > start_timeout) or now - start > LISTEN_MAX \
+                    or (heard and now - last_voice > end_of_speech) \
+                    or (heard and closed and said and now - last_voice > end_after_final):
                 break
         vosk_text = (said + " " + take_result(rec.FinalResult(), confs)).strip()
         result, self.unclear, whisper, cloud = vosk_text, bool(vosk_text) and is_unclear(confs), None, None
@@ -1400,7 +1408,9 @@ class SipCallSession(threading.Thread):
             on_referral=getattr(conv, "record_referral", None),
             on_transfer=lambda reason: self._job_transfer_check(conv, reason),
             wants_transfer=outbound_agents.asks_for_person,
-            on_message=lambda msg, number: self._job_message(conv, record, msg, number))
+            on_message=lambda msg, number: self._job_message(conv, record, msg, number),
+            functions=conv.voice_agent_functions() if hasattr(conv, "voice_agent_functions") else None,
+            on_function_call=getattr(conv, "voice_agent_function", None))
 
     def _job_transfer_check(self, conv, reason: str) -> str:
         """The applicant asked for a person: "" when one of the agent's
@@ -1432,7 +1442,8 @@ class SipCallSession(threading.Thread):
                 try:
                     pre = self.make_conversation(outbound.get_call(self.call_id))
                     if hasattr(pre, "voice_agent_prompt"):
-                        link = deepgram_agent.open_link(self, pre.voice_agent_prompt(), pre.opening())
+                        link = deepgram_agent.open_link(self, pre.voice_agent_prompt(), pre.opening(),
+                                                        pre.voice_agent_functions() if hasattr(pre, "voice_agent_functions") else None)
                 except Exception as e:
                     logger.warning(f"SIP call {self.call_id}: Voice Agent not prepared ({e})")
             whisper_model()   # loaded before dialling, not during the first answer
@@ -1465,7 +1476,7 @@ class SipCallSession(threading.Thread):
             def save():
                 self._store(outbound.update_call(self.call_id, transcript=list(transcript),
                                                  state=record.get("state", {}), outcome=record.get("outcome"),
-                                                 notes=record.get("notes", [])))
+                                                 notes=record.get("notes", []), transfer=record.get("transfer")))
 
             def turn(text: str, end: bool):
                 """Say `text`; the applicant may talk over it (not over a goodbye)."""
@@ -1535,6 +1546,16 @@ class SipCallSession(threading.Thread):
             # The Standard way asked for it (transfer "requested"); the Voice
             # Agent was told in its instructions what to do (transfer_plan).
             plan = (record.get("state") or {}).get("transfer_plan") if agent_done else                 ("transfer" if (record.get("transfer") or {}).get("status") == "requested" else None)
+            # Screening (Settings > Agent > Scripts): only a passed screening is
+            # transferred. Interested but not finished: a recruiter calls back.
+            screener = getattr(conv, "screener", None)
+            if screener and record.get("outcome") == "interested" and screener.verdict != "passed" \
+                    and not self.caller_transfer:
+                plan = None
+                if not record.get("transfer"):
+                    conv.book_transfer_callback("the screening questions weren't finished on the call")
+                self._store(outbound.update_call(self.call_id, transfer=record.get("transfer"),
+                                                 state=record.get("state", {})))
             if self.caller_transfer and self._answered():
                 self._transfer(conv, record, asked=True)     # they asked for a person
             elif agent_done and record.get("outcome") == "voicemail" and self._answered():

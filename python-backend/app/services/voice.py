@@ -1,7 +1,7 @@
 """
 The agent's live voice and hearing: Deepgram, Cartesia or ElevenLabs.
 
-The voice "mode" (Settings > Calling > Call Voice) picks one card:
+The voice "mode" (Settings > Agent > Voice) picks one card:
 - deepgram    everything from Deepgram: on phone calls the Deepgram Voice
               Agent API hears the caller (Nova-3), thinks (an LLM run by
               Deepgram) and speaks (Aura-2) over one connection
@@ -25,6 +25,16 @@ recogniser (Vosk) marked as the caller's answer
 - Cartesia Ink      POST /stt
 - ElevenLabs Scribe POST /v1/speech-to-text
 - local             Whisper / Vosk on this PC (sip_dialer), also the fallback
+
+Pace (shared by every provider, Settings > Agent > Voice > Pace)
+- speaking_rate  how fast the agent talks, 0.7-1.2 (1 = the voice's own
+                 pace; default 0.9, a little slower). Deepgram `speed`,
+                 Cartesia speed, ElevenLabs voice_settings.speed, and the
+                 Twilio/Vonage voices through SSML <prosody>
+- reply_pause    seconds the caller must be quiet before the agent answers
+                 (default 1.0): the end of an answer on the Standard
+                 pipeline, the least gap before a reply on the Deepgram
+                 Voice Agent and in the browser test call
 
 Phone calls get 8 kHz G.711 µ-law straight from the provider (the line
 format, no resampling); the web app gets MP3. Settings, API keys included,
@@ -63,6 +73,8 @@ DEFAULTS = {
     "tts_provider": "deepgram",
     "stt_provider": "deepgram",
     "language": "en",
+    "speaking_rate": "0.9",
+    "reply_pause": "1.0",
     "deepgram": {"api_key": "", "tts_voice": "aura-2-thalia-en", "stt_model": "nova-3",
                  # the Voice Agent's LLM (mode "deepgram"), run and billed by Deepgram
                  "agent_llm_provider": "open_ai", "agent_llm_model": "gpt-4o-mini", "agent_temperature": "0.5"},
@@ -100,6 +112,30 @@ DEEPGRAM_VOICES = [
     ("aura-2-draco-en", "Draco", "male", "British", "Warm, approachable, trustworthy"),
     ("aura-2-hyperion-en", "Hyperion", "male", "Australian", "Caring, warm, empathetic"),
 ]
+
+RATE_RANGE = (0.7, 1.2)          # what Deepgram, Cartesia and ElevenLabs all accept
+PAUSE_RANGE = (0.5, 2.5)
+
+
+def _num(value, default: float, lo: float, hi: float) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return round(max(lo, min(hi, v)), 2) if math.isfinite(v) else default
+
+
+def speaking_rate(s: Optional[dict] = None) -> float:
+    """How fast the agent talks: 1.0 = the voice's own pace."""
+    s = s or get_settings()
+    return _num(s.get("speaking_rate"), float(DEFAULTS["speaking_rate"]), *RATE_RANGE)
+
+
+def reply_pause(s: Optional[dict] = None) -> float:
+    """Seconds the caller must be quiet before the agent answers."""
+    s = s or get_settings()
+    return _num(s.get("reply_pause"), float(DEFAULTS["reply_pause"]), *PAUSE_RANGE)
+
 
 CARTESIA_TTS_MODELS = ("sonic-2", "sonic-turbo", "sonic-3")
 DEEPGRAM_STT_MODELS = ("nova-3", "nova-2")
@@ -139,6 +175,9 @@ def get_settings(fresh: bool = False) -> dict:
         logger.warning(f"Voice settings unavailable ({e}); using defaults")
         saved = {}
     value = _merge(DEFAULTS, saved)
+    # Whether a speaking speed was ever saved (until then Cartesia keeps its
+    # own old speed word, slow / fast...).
+    value["_rate_saved"] = "speaking_rate" in saved
     with _cache_lock:
         _cache.update(at=time.time(), value=value)
     return value
@@ -177,6 +216,9 @@ def public_settings() -> dict:
     out["stt_active"] = active_stt(s)
     out["agent_active"] = agent_active(s)
     out["agent_llms"] = AGENT_LLMS
+    out.pop("_rate_saved", None)
+    out["speaking_rate"] = speaking_rate(s)
+    out["reply_pause"] = reply_pause(s)
     return out
 
 
@@ -189,6 +231,10 @@ def update_settings(changes: dict) -> dict:
         clean["tts_provider"] = changes["tts_provider"]
     if changes.get("stt_provider") in STT_PROVIDERS:
         clean["stt_provider"] = changes["stt_provider"]
+    if changes.get("speaking_rate") is not None:
+        clean["speaking_rate"] = str(_num(changes["speaking_rate"], speaking_rate(s), *RATE_RANGE))
+    if changes.get("reply_pause") is not None:
+        clean["reply_pause"] = str(_num(changes["reply_pause"], reply_pause(s), *PAUSE_RANGE))
     for p in CLOUDS:
         sub = changes.get(p)
         if not isinstance(sub, dict):
@@ -201,7 +247,12 @@ def update_settings(changes: dict) -> dict:
             _auth_failed.pop(p, None)
         clean[p] = allowed
     value = _merge(s, clean)
+    rate_saved = bool(value.pop("_rate_saved", False)) or "speaking_rate" in clean
+    if not rate_saved:
+        value.pop("speaking_rate", None)    # still the default: don't save it
     store.put_doc("voice", value)
+    value = _merge(DEFAULTS, value)
+    value["_rate_saved"] = rate_saved
     with _cache_lock:
         _cache.update(at=time.time(), value=value)
     return public_settings()
@@ -274,8 +325,13 @@ def title(provider: str) -> str:
 
 # ---- text-to-speech ----
 
-def _deepgram_request(text: str, voice: str, fmt: str) -> tuple:
+_no_speed: set = set()           # providers that refused the speed setting (sent without it after that)
+
+
+def _deepgram_request(text: str, voice: str, fmt: str, rate: float = 1.0) -> tuple:
     params = {"model": voice or DEFAULTS["deepgram"]["tts_voice"]}
+    if rate != 1.0 and "deepgram" not in _no_speed:
+        params["speed"] = str(rate)
     if fmt == "mulaw":
         params.update(encoding="mulaw", sample_rate="8000", container="none")
     else:
@@ -293,12 +349,18 @@ def _cartesia_body(text: str, s: dict, fmt: str, voice_id: str = "", model: str 
         "output_format": ({"container": "raw", "encoding": "pcm_mulaw", "sample_rate": 8000} if fmt == "mulaw"
                           else {"container": "mp3", "sample_rate": 44100, "bit_rate": 128000}),
     }
-    speed = c.get("speed") or "normal"
-    if speed != "normal":
+    # The shared speaking rate; the old Cartesia-only word (slow, fast...)
+    # still counts until a speaking speed is saved in Settings.
+    rate = speaking_rate(s)
+    words = {"slowest": 0.6, "slow": 0.8, "fast": 1.2, "fastest": 1.5}
+    if not s.get("_rate_saved") and (c.get("speed") or "normal") in words:
+        rate = words[c["speed"]]
+    if rate != 1.0 and "cartesia" not in _no_speed:
         if body["model_id"].startswith("sonic-3"):
-            body["generation_config"] = {"speed": {"slowest": 0.6, "slow": 0.8, "fast": 1.2, "fastest": 1.5}.get(speed, 1.0)}
+            body["generation_config"] = {"speed": rate}
         else:
-            body["voice"]["__experimental_controls"] = {"speed": speed}
+            # sonic-2 / turbo: -1 (slowest) .. 0 (normal) .. 1 (fastest)
+            body["voice"]["__experimental_controls"] = {"speed": round(max(-1.0, min(1.0, (rate - 1.0) / 0.4)), 2)}
     return body
 
 
@@ -307,11 +369,30 @@ def _elevenlabs_request(text: str, s: dict, fmt: str, voice_id: str = "", model:
     voice_id = voice_id or elevenlabs_voice(s)
     params = {"output_format": "ulaw_8000" if fmt == "mulaw" else "mp3_44100_128"}
     body = {"text": text, "model_id": model or e.get("tts_model") or "eleven_flash_v2_5"}
+    rate = speaking_rate(s)
+    if rate != 1.0 and "elevenlabs" not in _no_speed:
+        body["voice_settings"] = {"speed": rate}
     return f"{ELEVENLABS_API}/text-to-speech/{voice_id}/stream", params, body
 
 
 def stream_speech(text: str, fmt: str = "mulaw", provider: str = "", voice: str = "",
                   model: str = "", chunk: int = 800) -> Iterator[bytes]:
+    """See _stream_speech. A provider that refuses the speed setting (an
+    older model, say) is asked again without it, and from then on."""
+    provider = provider or chosen_tts()
+    try:
+        yield from _stream_speech(text, fmt, provider, voice, model, chunk)
+    except AuthError:
+        raise
+    except VoiceError as e:
+        if provider in _no_speed or speaking_rate() == 1.0 or "speed" not in str(e).lower():
+            raise
+        logger.warning(f"{title(provider)} refused the speaking speed ({e}); speaking at its normal pace")
+        _no_speed.add(provider)
+        yield from _stream_speech(text, fmt, provider, voice, model, chunk)
+
+
+def _stream_speech(text: str, fmt: str, provider: str, voice: str, model: str, chunk: int) -> Iterator[bytes]:
     """Audio for `text` as it arrives from the provider: 8 kHz µ-law
     ("mulaw", for phone lines) or MP3 ("mp3", for the web app).
     `voice`/`model` override the saved choice (voice previews)."""
@@ -323,10 +404,10 @@ def stream_speech(text: str, fmt: str = "mulaw", provider: str = "", voice: str 
     if provider not in CLOUDS:
         raise VoiceError("No live voice provider selected")
     if not key:
-        raise VoiceError(f"No {title(provider)} API key: add it in Settings > Calling > Call Voice")
+        raise VoiceError(f"No {title(provider)} API key: add it in Settings > Agent > Voice")
     with httpx.Client(timeout=TIMEOUT) as client:
         if provider == "deepgram":
-            url, params, body = _deepgram_request(text, voice or s["deepgram"]["tts_voice"], fmt)
+            url, params, body = _deepgram_request(text, voice or s["deepgram"]["tts_voice"], fmt, speaking_rate(s))
             req = client.stream("POST", url, params=params, json=body,
                                 headers={"Authorization": f"Token {key}"})
         elif provider == "elevenlabs":

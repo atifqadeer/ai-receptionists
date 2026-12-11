@@ -397,8 +397,10 @@ class InboundCallSession(SipCallSession):
 
     out_agent: dict = None          # the dial pad's chosen Outbound Agent (name, live-agent extensions)
 
-    def _system_prompt(self) -> str:
-        prompt = self.agent._build_system_prompt()
+    def _system_prompt(self, situation: str = "", max_len: Optional[int] = None) -> str:
+        """The AI model's instructions for this call: the agent's rules, this
+        call's details, then the knowledge (shortened to fit max_len)."""
+        prompt = ""
         if self.out_agent:
             prompt += (f"\n\nON THIS CALL your name is {self.out_agent['name']}: introduce yourself and answer "
                        f"as {self.out_agent['name']}.")
@@ -413,7 +415,9 @@ class InboundCallSession(SipCallSession):
                 prompt += (" If they say they are interested or looking for work, say you will put them through to "
                            "a colleague for the next steps and ask them to hold the line, then call end_call with "
                            "outcome interested (the call is transferred for you: don't say goodbye).")
-        return prompt
+        if situation:
+            prompt += "\n\nTHIS CALL:\n" + situation
+        return self.agent._build_system_prompt(call_info=prompt.strip(), max_len=max_len)
 
     def _transfer_on_interest(self) -> bool:
         """Make Outbound Call: put interested people through to the agent's live agents."""
@@ -562,6 +566,10 @@ class InboundCallSession(SipCallSession):
                 and len(heard.split()) > self.STANDALONE_WORDS:
             return None
         said = self.DECISION_LINES.get(decision, "")
+        if decision == "not_interested":
+            # Settings > Agent > Scripts > Response scripts.
+            from app.services import call_scripts
+            said = call_scripts.get()["not_interested"] + " Have a great day. Goodbye."
         if decision == "voicemail":
             said = self._voicemail_line()
         if decision == "callback":
@@ -606,7 +614,10 @@ class InboundCallSession(SipCallSession):
                          f"\"{greeting}\" Listen to their answer and carry on from there.")
         else:
             situation = f"{self.caller_name or 'A caller'} phoned the company; you answer as its receptionist."
-        return self._system_prompt() + "\n\nTHIS CALL:\n" + situation
+        # The Voice Agent takes deepgram_agent.PROMPT_MAX characters: the
+        # knowledge is shortened to fit, so the rules and this call's
+        # details are never cut off.
+        return self._system_prompt(situation, deepgram_agent.PROMPT_MAX - len(deepgram_agent.CALL_RULES) - 100)
 
     def _voice_agent(self, greeting: str, transcript: list, deadline: float, link=None) -> str:
         """The conversation on the Deepgram Voice Agent (the Deepgram card):
@@ -980,7 +991,7 @@ def dial(number: str, name: str, agent, loop: asyncio.AbstractEventLoop, opening
     out_agent = None
     if agent_id:
         from app.services import outbound_agents
-        out_agent, why = outbound_agents.pick_agent(agent_id)
+        out_agent, why = outbound_agents.pick_agent(agent_id, by_hand=True)
         if not out_agent:
             raise SipError(why + " (Settings › Agent › Agents Setup)")
     call_rules.note_call(number)

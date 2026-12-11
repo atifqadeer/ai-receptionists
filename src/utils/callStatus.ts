@@ -51,6 +51,7 @@ export const STATUS_TEXT: Record<string, string> = {
 export const OUTCOME_LABEL: Record<string, string> = {
   interested: 'Interested',
   not_interested: 'Not interested',
+  not_qualified: 'Not qualified',
   do_not_call: 'Do not call',
   callback: 'Call back',
   wrong_number: 'Wrong number',
@@ -65,6 +66,7 @@ export const OUTCOME_LABEL: Record<string, string> = {
 export const OUTCOME_STYLE: Record<string, string> = {
   interested: 'bg-emerald-500/15 text-emerald-300',
   not_interested: 'bg-slate-600/40 text-slate-200',
+  not_qualified: 'bg-amber-600/20 text-amber-200',
   do_not_call: 'bg-red-500/15 text-red-300',
   callback: 'bg-sky-500/15 text-sky-300',
   wrong_number: 'bg-orange-500/15 text-orange-300',

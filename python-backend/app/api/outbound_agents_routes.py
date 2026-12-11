@@ -20,7 +20,10 @@ outbound_agents_router = APIRouter()
 
 def _view() -> dict:
     return {**outbound_agents.get(), "status": outbound_agents.status(),
-            "defaults": {"agent": outbound_agents.DEFAULT_AGENT, "extension": outbound_agents.DEFAULT_EXTENSION}}
+            "defaults": {"agent": {**outbound_agents.DEFAULT_AGENT, "company_hours": True},
+                         "extension": outbound_agents.DEFAULT_EXTENSION},
+            # Settings > Calling > Outbound Calling: shown next to each agent's hours.
+            "company_window": outbound_agents._company_window()}
 
 
 @outbound_agents_router.get("")

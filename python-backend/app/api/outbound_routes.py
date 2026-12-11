@@ -253,7 +253,8 @@ async def crm_status():
 
 
 @outbound_router.post("/upload-csv")
-async def upload_csv(file: UploadFile = File(...)):
+async def upload_csv(file: UploadFile = File(...), campaign: str = "applicants"):
+    """campaign: "applicants" or "leads" for rows without a Campaign column."""
     if not (file.filename or "").lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Please upload a .csv file")
     content = await file.read()
@@ -262,7 +263,7 @@ async def upload_csv(file: UploadFile = File(...)):
     records = outbound.parse_csv(content)
     if not records:
         raise HTTPException(status_code=400, detail="No rows found in the CSV")
-    return await outbound.add_records(records, source=f"csv:{file.filename}")
+    return await outbound.add_records(records, source=f"csv:{file.filename}", campaign=campaign)
 
 
 @outbound_router.get("/template.csv")

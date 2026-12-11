@@ -64,11 +64,17 @@ export default function RealCallSimulator() {
   const liveAudioRef = useRef<HTMLAudioElement | null>(null);
   const finishSpeechRef = useRef<(() => void) | null>(null);
   const liveTtsRef = useRef(false);
+  // Pace (Settings > Live Voice > Pace): speaking speed for the browser
+  // voice (the live voice gets it from the backend) and the pause before replying.
+  const speakingRateRef = useRef<number | null>(null);
+  const replyPauseRef = useRef(1.0);
   const [voiceLabel, setVoiceLabel] = useState('Browser voice');
 
   useEffect(() => {
     voiceApi.getSettings().then((s) => {
       liveTtsRef.current = s.tts_active !== 'windows';
+      if (typeof s.speaking_rate === 'number') speakingRateRef.current = s.speaking_rate;
+      if (typeof s.reply_pause === 'number') replyPauseRef.current = s.reply_pause;
       if (s.tts_active === 'deepgram') {
         const id = s.deepgram.tts_voice.replace(/^aura-2-|-en$/g, '');
         setVoiceLabel(`${id.charAt(0).toUpperCase()}${id.slice(1)} (Deepgram)`);
@@ -355,6 +361,7 @@ export default function RealCallSimulator() {
 
   // Handle caller speech
   const handleCallerSpeech = useCallback(async (text: string) => {
+    const heardAt = Date.now();
     const now = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     
     setMessages(prev => [...prev, {
@@ -390,7 +397,12 @@ export default function RealCallSimulator() {
       timestamp: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       intent: intent,
     }]);
-    
+
+    // A natural pause before replying (the saved reply pause).
+    const wait = replyPauseRef.current * 1000 - (Date.now() - heardAt);
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    if (callStatusRef.current !== 'active') return;
+
     await speakText(response);
   }, [detectIntent, generateResponse]);
 
@@ -444,7 +456,7 @@ export default function RealCallSimulator() {
         const utterance = new SpeechSynthesisUtterance(text);
         const voice = findBrowserVoice();
         if (voice) utterance.voice = voice;
-        utterance.rate = identity.speakingRate || 1;
+        utterance.rate = (identity.speakingRate && identity.speakingRate !== 1 ? identity.speakingRate : speakingRateRef.current) || 1;
         utterance.pitch = identity.pitch || 1;
         utterance.onstart = onStart;
         utterance.onend = finish;
