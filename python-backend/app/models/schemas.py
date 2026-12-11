@@ -4,7 +4,7 @@ Pydantic schemas for request/response models
 
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 
@@ -173,4 +173,4 @@ class WSMessage(BaseModel):
     type: str  # "text", "audio", "intent", "status", "error"
     data: Dict[str, Any] = {}
     call_id: Optional[str] = None
-    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())

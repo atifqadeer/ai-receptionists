@@ -17,7 +17,7 @@ PUT  /api/screening/leads    save it
 
 import asyncio
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.services import call_scripts, lead_campaign, screening
 
@@ -59,9 +59,20 @@ async def check_response(data: dict):
 
 @screening_router.get("/leads")
 async def get_leads():
-    return await asyncio.to_thread(lead_campaign.get)
+    """Every lead campaign, and a template for a new one."""
+    return await asyncio.to_thread(lead_campaign.listing)
 
 
 @screening_router.put("/leads")
 async def save_leads(data: dict):
+    """Save all campaigns: {"campaigns": [...]}."""
     return await asyncio.to_thread(lead_campaign.save, data)
+
+
+@screening_router.patch("/leads/{campaign_id}")
+async def switch_lead_campaign(campaign_id: str, data: dict):
+    """A campaign's on/off switch: {"enabled": true|false}, saved at once."""
+    try:
+        return await asyncio.to_thread(lead_campaign.set_enabled, campaign_id, bool(data.get("enabled")))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Lead campaign not found (save it first)")

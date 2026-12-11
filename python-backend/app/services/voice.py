@@ -75,6 +75,7 @@ DEFAULTS = {
     "language": "en",
     "speaking_rate": "0.9",
     "reply_pause": "1.0",
+    "fillers": "light",          # natural "um" / "so" / "well" in the agent's speech (fillers.py): off | light | natural
     "deepgram": {"api_key": "", "tts_voice": "aura-2-thalia-en", "stt_model": "nova-3",
                  # the Voice Agent's LLM (mode "deepgram"), run and billed by Deepgram
                  "agent_llm_provider": "open_ai", "agent_llm_model": "gpt-4o-mini", "agent_temperature": "0.5"},
@@ -235,6 +236,8 @@ def update_settings(changes: dict) -> dict:
         clean["speaking_rate"] = str(_num(changes["speaking_rate"], speaking_rate(s), *RATE_RANGE))
     if changes.get("reply_pause") is not None:
         clean["reply_pause"] = str(_num(changes["reply_pause"], reply_pause(s), *PAUSE_RANGE))
+    if changes.get("fillers") in ("off", "light", "natural"):
+        clean["fillers"] = changes["fillers"]
     for p in CLOUDS:
         sub = changes.get(p)
         if not isinstance(sub, dict):

@@ -4,6 +4,7 @@ import SystemStatus from './SystemStatus';
 import { useClearStorage } from '../hooks/useLocalStorage';
 import { API_BASE } from '../utils/agentApi';
 import { STATUS_STYLE, statusLabel, outcomeLabel } from '../utils/callStatus';
+import { tz } from '../utils/time';
 
 // Dashboard: real numbers from the backend (MySQL calls and chat tables),
 // see python-backend/app/services/dashboard.py.
@@ -46,7 +47,7 @@ const ago = (iso: string) => {
   if (m < 1) return 'just now';
   if (m < 60) return `${m} min ago`;
   if (m < 1440) return `${Math.round(m / 60)} h ago`;
-  return new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return new Date(iso).toLocaleDateString([], tz({ day: 'numeric', month: 'short' }));
 };
 const resultLabel = (r: string) => (r === 'interested' ? outcomeLabel(r) : statusLabel(r));
 

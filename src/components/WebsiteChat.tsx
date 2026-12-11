@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { widgetApi, WidgetSettings, WidgetVisitor, WidgetConversation } from '../utils/widgetApi';
 import CallSimulator from './CallSimulator';
 import { FormattedMessage } from '../utils/messageFormat';
+import { tz } from '../utils/time';
 
 // Chat: everything about text chat in one place.
 // - Conversations: the website chat widget's visitors, listed by email. The
@@ -20,10 +21,10 @@ const ago = (iso?: string) => {
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return new Date(iso).toLocaleDateString([], tz({ day: 'numeric', month: 'short' }));
 };
-const when = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const when = (iso: string) => new Date(iso).toLocaleString([], tz({ dateStyle: 'medium', timeStyle: 'short' }));
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], tz({ hour: '2-digit', minute: '2-digit' }));
 const host = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 const path = (url: string) => { try { const u = new URL(url); return u.pathname + u.search; } catch { return url; } };
 const ENDED_BY: Record<string, string> = {

@@ -5,6 +5,7 @@ import { syncAgentSettings, startAgentChat, askAgent, endAgentCall } from '../ut
 import { widgetApi } from '../utils/widgetApi';
 import { FormattedMessage } from '../utils/messageFormat';
 import { chatApi, newChatId, Chat, ChatMessage, ChatSummary } from '../utils/chatApi';
+import { tz, dayKey } from '../utils/time';
 
 // Chat > Test chat: chat with the AI agent exactly as a website visitor
 // would (same welcome, goodbye and quick replies as the chat widget). Every
@@ -29,18 +30,18 @@ const QUICK_PROMPTS = [
 
 const SAVE_DELAY = 400;
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], tz({ hour: '2-digit', minute: '2-digit' }));
 const formatDuration = (seconds: number) =>
   `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 
 function dayGroup(iso: string): string {
   const d = new Date(iso);
-  const today = new Date(new Date().toDateString());
-  const diff = (today.getTime() - new Date(d.toDateString()).getTime()) / 864e5;
+  // Whole days between the two dates, in the app's time zone.
+  const diff = Math.round((Date.parse(dayKey(new Date())) - Date.parse(dayKey(d))) / 864e5);
   if (diff <= 0) return 'Today';
   if (diff === 1) return 'Yesterday';
   if (diff < 7) return 'Previous 7 days';
-  return d.toLocaleDateString([], { month: 'long', year: 'numeric' });
+  return d.toLocaleDateString([], tz({ month: 'long', year: 'numeric' }));
 }
 
 function relative(iso: string): string {
@@ -48,7 +49,7 @@ function relative(iso: string): string {
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return new Date(iso).toLocaleDateString([], tz({ day: 'numeric', month: 'short' }));
 }
 
 const titleFrom = (text: string) => {
@@ -402,7 +403,7 @@ export default function CallSimulator() {
     if (!chat) return;
     const lines = [
       `${chat.title}`,
-      `${new Date(chat.started_at).toLocaleString()} · ${chat.agent_name} (${chat.company_name}) · ${formatDuration(secondsOf(chat))}`,
+      `${new Date(chat.started_at).toLocaleString([], tz())} · ${chat.agent_name} (${chat.company_name}) · ${formatDuration(secondsOf(chat))}`,
       '',
       ...chat.messages.map((m) => m.sender === 'system' ? `--- ${m.text} ---`
         : `[${clock(m.at)}] ${m.sender === 'agent' ? chat.agent_name || 'Agent' : 'Caller'}: ${m.text}${m.intent ? `  (${m.intent})` : ''}`),
@@ -590,7 +591,7 @@ export default function CallSimulator() {
                 <p className="text-sm font-semibold text-white truncate">{chat.title === 'New chat' ? chat.agent_name : chat.title}</p>
                 <p className="text-xs text-gray-400 truncate">
                   {active ? (isTyping ? <span className="text-violet-300">{chat.agent_name} is typing…</span> : <span className="text-emerald-300">Live</span>)
-                    : `Ended · ${new Date(chat.started_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`}
+                    : `Ended · ${new Date(chat.started_at).toLocaleString([], tz({ dateStyle: 'medium', timeStyle: 'short' }))}`}
                   {' · '}{formatDuration(secondsOf(chat))}
                   {!chat.online && ' · offline answers'}
                 </p>

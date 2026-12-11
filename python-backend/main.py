@@ -11,6 +11,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
+# Also keep the backend's log in a file (data/logs), a week of it, for looking into call problems.
+logger.add(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "logs", "backend_{time:YYYY-MM-DD}.log"),
+           rotation="00:00", retention="7 days", level="INFO", enqueue=True, encoding="utf-8")
+
 from app.core.config import settings
 from app.core.database import init_db
 from app.core import instance_lock

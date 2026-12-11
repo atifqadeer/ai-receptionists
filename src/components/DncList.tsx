@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { dncApi, DncEntry } from '../utils/outboundApi';
+import { tz } from '../utils/time';
 
 // Do Not Call: numbers that asked on a call or chat not to be contacted
 // again (or were added here). The agent never dials them: job calls to
@@ -78,7 +79,7 @@ export default function DncList() {
 
   const exportCsv = () => {
     const rows = [['Number', 'Name', 'Added', 'Source', 'What they said'],
-      ...list.map((e) => [e.number, e.name, new Date(e.added_at).toLocaleString(), sourceLabel(e.source), e.said || ''])];
+      ...list.map((e) => [e.number, e.name, new Date(e.added_at).toLocaleString([], tz()), sourceLabel(e.source), e.said || ''])];
     const url = URL.createObjectURL(new Blob([rows.map((r) => r.map(csvCell).join(',')).join('\n')], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url; a.download = `do-not-call-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
@@ -187,8 +188,8 @@ export default function DncList() {
                       <i className="fa-solid fa-ban text-red-400/80 text-xs mr-2"></i>{e.number}
                     </td>
                     <td className="px-4 py-3 text-gray-300">{e.name || <span className="text-gray-600">—</span>}</td>
-                    <td className="px-4 py-3 text-gray-400 whitespace-nowrap" title={new Date(e.added_at).toLocaleString()}>
-                      {new Date(e.added_at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}
+                    <td className="px-4 py-3 text-gray-400 whitespace-nowrap" title={new Date(e.added_at).toLocaleString([], tz())}>
+                      {new Date(e.added_at).toLocaleDateString([], tz({ day: 'numeric', month: 'short', year: 'numeric' }))}
                     </td>
                     <td className="px-4 py-3">
                       <span className={`text-xs px-2 py-0.5 rounded-full whitespace-nowrap ${isManual(e.source) ? 'bg-violet-500/15 text-violet-300' : 'bg-sky-500/15 text-sky-300'}`}>

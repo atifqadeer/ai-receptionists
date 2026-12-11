@@ -219,11 +219,18 @@ def is_bare_no(text: str) -> bool:
     return bool(_BARE_NO.search(normalize(text)))
 
 
+# "in 10 minutes", "after ten minutes", "give me 15 mins", "within half an
+# hour", "after a couple of hours", "20 minutes from now": a length of time.
+REL_NUM = (r"(a couple of|couple of|a few|few|half an|a|an|\d+|one|two|three|four|five|six|seven|eight|nine|ten|"
+           r"eleven|twelve|fifteen|twenty|twenty five|thirty|forty|forty five|fifty|sixty|ninety)")
+REL_UNIT = r"(hours?|hrs?|minutes?|mins?|bit)"
+REL_TIME = (rf"((in|after|within|give me|about|around|another|like) (another |about |around )?)?"
+            rf"{REL_NUM} (more )?{REL_UNIT}( later| from now| time)?")
+
 _WHEN = re.compile(
-    r"\b(later( today| on)?|today|tomorrow( morning| afternoon| evening)?|tonight|(this|in the) (morning|afternoon|evening)|"
+    r"\b(" + REL_TIME + r"|later( today| on)?|today|tomorrow( morning| afternoon| evening)?|tonight|(this|in the) (morning|afternoon|evening)|"
     r"next (week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)( morning| afternoon| evening)?|"
     r"(on |this )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)( morning| afternoon| evening)?|"
-    r"in (a|an|\d+|half an) (hour|hours|minute|minutes|bit)|"
     r"(at|after|around|about|by) \d{1,2}([:.]\d\d)?( ?(am|pm|o'?clock))?|\d{1,2}([:.]\d\d)? ?(am|pm)|"
     r"(at |around )?(noon|midday|lunch ?time)|another time)\b")
 

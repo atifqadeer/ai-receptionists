@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { API_BASE } from '../utils/agentApi';
 import { withToken } from '../utils/auth';
 import { STATUS_STYLE, STATUS_LABEL, OUTCOME_LABEL, OUTCOME_STYLE, statusLabel, outcomeLabel } from '../utils/callStatus';
+import { tz } from '../utils/time';
 
 // Analytics: real numbers from the backend (MySQL calls and chat tables),
 // see python-backend/app/services/analytics.py.
@@ -181,7 +182,7 @@ export default function Analytics() {
           </button>
           {data?.generated_at && (
             <span className="self-center text-xs text-gray-500" title="Refreshes every minute while this page is open">
-              Updated {new Date(data.generated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              Updated {new Date(data.generated_at).toLocaleTimeString([], tz({ hour: '2-digit', minute: '2-digit' }))}
             </span>
           )}
         </div>
@@ -365,7 +366,7 @@ export default function Analytics() {
                 <tbody>
                   {log.map((c, i) => (
                     <tr key={i} className="border-b border-gray-800/50 hover:bg-gray-800/30">
-                      <td className="px-5 py-2.5 text-xs text-gray-400 whitespace-nowrap">{new Date(c.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+                      <td className="px-5 py-2.5 text-xs text-gray-400 whitespace-nowrap">{new Date(c.at).toLocaleString([], tz({ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</td>
                       <td className="px-5 py-2.5 text-xs text-gray-300 whitespace-nowrap">{c.type}</td>
                       <td className="px-5 py-2.5 text-sm text-white">{c.name || c.number}{c.name && <span className="block text-xs text-gray-500">{c.number}</span>}</td>
                       <td className="px-5 py-2.5 text-xs text-gray-400">{c.job || '—'}</td>

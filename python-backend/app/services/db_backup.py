@@ -22,6 +22,7 @@ from pymysql.converters import escape_item
 from sqlalchemy import text
 
 from app.core.store import engine
+from app.services.telephony import app_timezone
 
 BATCH = 500
 
@@ -29,7 +30,7 @@ BATCH = 500
 def filename() -> str:
     with engine().connect() as c:
         db = c.execute(text("SELECT DATABASE()")).scalar() or "database"
-    return f"{db}-{datetime.now():%Y-%m-%d_%H%M}.sql.gz"
+    return f"{db}-{datetime.now(app_timezone()):%Y-%m-%d_%H%M}.sql.gz"
 
 
 def gzipped(parts: Iterator[str]) -> Iterator[bytes]:
@@ -59,7 +60,7 @@ def dump() -> Iterator[str]:
         c.execute(text("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
         c.execute(text("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"))
         yield (f"-- AI Receptionist database backup\n"
-               f"-- Database: {db}   Server: {version}   Made: {datetime.now():%Y-%m-%d %H:%M:%S}\n"
+               f"-- Database: {db}   Server: {version}   Made: {datetime.now(app_timezone()):%Y-%m-%d %H:%M:%S %Z}\n"
                f"-- Tables: {', '.join(tables)}\n"
                f"-- Restore: phpMyAdmin > Import, or  mysql -u root {db} < this-file.sql\n"
                f"-- Contains settings (API keys), calls, chats and user accounts (password hashes): keep it safe.\n\n"

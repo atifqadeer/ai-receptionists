@@ -25,6 +25,8 @@ export interface VoiceSettings {
   speaking_rate: number;
   /** Seconds the caller must be quiet before the agent answers, 0.5-2.5. */
   reply_pause: number;
+  /** Natural "um" / "so" / "well" in the agent's speech. */
+  fillers?: 'off' | 'light' | 'natural';
   deepgram: ProviderKeyInfo & {
     tts_voice: string; stt_model: string;
     agent_llm_provider: string; agent_llm_model: string; agent_temperature: string;

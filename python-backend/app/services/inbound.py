@@ -125,7 +125,16 @@ def recording_file(call: dict) -> Optional[Path]:
 
 def stats(calls: list) -> dict:
     """Totals for the Inbound Calls page."""
-    today = datetime.now(timezone.utc).date().isoformat()
+    tz = telephony.app_timezone()
+    today = datetime.now(tz).date()
+
+    def is_today(iso: str) -> bool:
+        try:
+            d = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        except (ValueError, AttributeError):
+            return False
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(tz).date() == today
+
     durations = []
     for c in calls:
         if c.get("answered_at") and c.get("ended_at"):
@@ -136,7 +145,7 @@ def stats(calls: list) -> dict:
                 pass
     return {
         "total": len(calls),
-        "today": sum(1 for c in calls if (c.get("started_at") or "").startswith(today)),
+        "today": sum(1 for c in calls if is_today(c.get("started_at") or "")),
         # A call that ended with a decision (DNC, not interested, ...) was still answered and completed.
         "completed": sum(1 for c in calls if c.get("status") in ("completed", "dnc", "not_interested", "wrong_number",
                                                                   "callback", "voicemail", "hung_up", "dropped")),
@@ -450,10 +459,11 @@ class InboundCallSession(SipCallSession):
         """The Voice Agent's transfer_call: "" when an extension may take
         the call now (the call loop then puts them through), else why not."""
         from app.services import outbound_agents
+        hours = f"; office hours: {outbound_agents.office_hours_text(self.out_agent)}"
         if not (self.out_agent and self.out_agent.get("extensions")):
-            return "no live agents are set up"
+            return "no live agents are set up" + hours
         if not outbound_agents.available_extensions(outbound_agents.find_agent(self.out_agent["id"]) or self.out_agent):
-            return "no live agent is free (busy, at their limit or outside office hours)"
+            return "no live agent is free (busy, at their limit or outside office hours)" + hours
         self.audit.event("transfer_requested", by="caller", reason=reason)
         return ""
 
@@ -498,7 +508,7 @@ class InboundCallSession(SipCallSession):
             # They asked for a person, but nobody takes transfers: callback or message.
             why = "no live agents are set up"
             self.audit.event("transfer_requested", by="caller", agent="", prefer="", result=why)
-            self._after_offer(self.offer_callback(why), {"name": (self.out_agent or {}).get("name", "")})
+            self._after_offer(self.offer_callback(why, self.out_agent), {"name": (self.out_agent or {}).get("name", "")})
             return
         agent, prefer = outbound_agents.transfer_plan(request or {}, self.out_agent)
         if line is None:
@@ -529,9 +539,12 @@ class InboundCallSession(SipCallSession):
             return
         if result["status"] == "callback":
             try:
+                from app.services import outbound_agents
+                due = (datetime.fromisoformat(result["due_at"]) if result.get("due_at") else
+                       outbound_agents.callback_time(result.get("when") or "", agent if agent.get("extensions") else None)[0])
                 follow_ups.add("callback", source,
                                phone=self.caller_number if self.caller_number != "unknown" else "",
-                               name=self.caller_name, when=result.get("when") or "office hours",
+                               name=self.caller_name, when=result.get("when") or "office hours", due_at=due,
                                said=result.get("said", ""), ref=self.call_id,
                                note=f"Live-agent transfer - call back: {result.get('reason', '')}. "
                                     f"Agent: {agent.get('name', '')}.")
@@ -698,7 +711,8 @@ class InboundCallSession(SipCallSession):
                 {"role": "system", "content": self._system_prompt()},
                 {"role": "assistant", "content": greeting},
             ]
-            deadline = time.time() + 60 * max(1, int(self.inbound.get("max_minutes") or 15))
+            # Call Rules: the longest any call may last (one setting for all calls).
+            deadline = time.time() + 60 * int(call_rules.get()["max_call_minutes"])
 
             def turn(text: str, end: bool = False):
                 if end:

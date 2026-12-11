@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from loguru import logger
 
 from app.services import call_rules
-from app.services import dnc, inbound, not_interested, outbound, outbound_agents, spoken_numbers, telephony
+from app.services import dnc, inbound, lead_campaign, not_interested, outbound, outbound_agents, spoken_numbers, telephony
 from app.services.knowledge import KnowledgeBase
 
 telephony_router = APIRouter()
@@ -110,6 +110,62 @@ async def dial_number(request: Request, data: dict):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"id": call_id}
+
+
+@telephony_router.post("/dial-lead")
+async def dial_lead(data: dict):
+    """Make Outbound Call with a lead campaign's script: the number is queued
+    as a lead of that campaign (so it also shows on Outbound Job Calls, with
+    its outcome, screening answers and transfer) and dialled at once.
+    Body: {number, name, postcode, lead_campaign_id, agent_id}."""
+    number = re.sub(r"[^\d+*#]", "", str(data.get("number") or ""))
+    if not re.fullmatch(r"\+?[\d*#]{2,20}", number):
+        raise HTTPException(status_code=400, detail="Enter a phone number or extension to call.")
+    camp = lead_campaign.get(str(data.get("lead_campaign_id") or ""))
+    if camp["id"] != str(data.get("lead_campaign_id") or "") or not camp["enabled"]:
+        raise HTTPException(status_code=409, detail="That lead campaign is switched off or no longer exists "
+                                                    "(Settings › Agent › Lead Generation).")
+    s = telephony.load_settings()
+    if not telephony.is_configured(s):
+        raise HTTPException(status_code=400, detail="VoIP is not set up: missing " + ", ".join(telephony.missing_settings(s)))
+    first, _, last = str(data.get("name") or "").strip()[:80].partition(" ")
+    rec = {"phone": number, "first_name": first, "last_name": last.strip(),
+           "postcode": str(data.get("postcode") or "").strip()[:12]}
+    # Dialled by hand: "Same contact fetched again" (for imports) doesn't apply;
+    # the per-number limits in Call Rules still do (call_rules.check below).
+    res = await outbound.add_records([rec], source="dialpad", campaign="leads", lead_campaign_id=camp["id"],
+                                     ignore_recall=True)
+    if res["rejected"]:
+        raise HTTPException(status_code=409, detail=res["rejected"][0]["reason"])
+    if res["skipped"]:
+        skip = res["skipped"][0]
+        if not skip.get("id"):
+            raise HTTPException(status_code=409, detail=f"Not called: {skip['reason']}.")
+        call_id = skip["id"]             # already queued: call that one now
+    else:
+        call_id = res["ids"][0]
+    blocked = call_rules.check(number)
+    if blocked:
+        raise HTTPException(status_code=409, detail=blocked[1])
+    await outbound.request_dial([call_id], _chosen_agent(data))
+    await outbound.dialer_pass()
+    return outbound.get_call(call_id)
+
+
+@outbound_router.get("/calls/{call_id}")
+async def get_outbound_call(call_id: str):
+    call = outbound.get_call(call_id)
+    if not call:
+        raise HTTPException(status_code=404, detail="Call not found")
+    return call
+
+
+@outbound_router.post("/calls/{call_id}/hangup")
+async def hangup_outbound_call(call_id: str):
+    from app.services import sip_dialer
+    if not sip_dialer.hangup_job_call(call_id):
+        raise HTTPException(status_code=409, detail="This call is not live (or isn't a SIP call).")
+    return {"ok": True}
 
 
 @telephony_router.post("/dialed/{call_id}/transfer")
@@ -253,8 +309,9 @@ async def crm_status():
 
 
 @outbound_router.post("/upload-csv")
-async def upload_csv(file: UploadFile = File(...), campaign: str = "applicants"):
-    """campaign: "applicants" or "leads" for rows without a Campaign column."""
+async def upload_csv(file: UploadFile = File(...), campaign: str = "applicants", lead_campaign: str = ""):
+    """campaign: "applicants" or "leads" for rows without a Campaign column;
+    lead_campaign: the id of the lead campaign those leads go into."""
     if not (file.filename or "").lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Please upload a .csv file")
     content = await file.read()
@@ -263,7 +320,8 @@ async def upload_csv(file: UploadFile = File(...), campaign: str = "applicants")
     records = outbound.parse_csv(content)
     if not records:
         raise HTTPException(status_code=400, detail="No rows found in the CSV")
-    return await outbound.add_records(records, source=f"csv:{file.filename}", campaign=campaign)
+    return await outbound.add_records(records, source=f"csv:{file.filename}", campaign=campaign,
+                                      lead_campaign_id=lead_campaign)
 
 
 @outbound_router.get("/template.csv")

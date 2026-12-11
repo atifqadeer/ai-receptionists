@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { followUpsApi, FollowUp } from '../utils/outboundApi';
+import { tz } from '../utils/time';
 
 // Follow-ups: callback and meeting requests from chat and every kind of
 // call. Dial-pad callbacks and voicemails are dialled again by the agent
@@ -20,7 +21,19 @@ const STATUS: Record<FollowUp['status'], { label: string; cls: string }> = {
 };
 
 const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  iso ? new Date(iso).toLocaleString([], tz({ weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) : '';
+
+// "in 9m 05s", "in 2h 14m", "in 3 days"; "due now" once the time has passed.
+function countdown(iso: string, now: number): { text: string; due: boolean } {
+  const ms = new Date(iso).getTime() - now;
+  if (ms <= 0) return { text: 'due now', due: true };
+  const s = Math.floor(ms / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (d >= 2) return { text: `in ${d} days`, due: false };
+  if (d === 1) return { text: `in 1 day ${h}h`, due: false };
+  if (h > 0) return { text: `in ${h}h ${String(m).padStart(2, '0')}m`, due: false };
+  return { text: `in ${m}m ${String(sec).padStart(2, '0')}s`, due: false };
+}
 
 function csvCell(v: string) {
   return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
@@ -33,6 +46,9 @@ export default function FollowUpsList() {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<'all' | 'callback' | 'meeting'>('all');
   const [show, setShow] = useState<'active' | 'all'>('active');
+  // Ticks every second for the countdowns.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const load = () => followUpsApi.list().then((r) => { setItems(r.items); setError(''); }).catch((e) => setError(e.message));
   useEffect(() => {
@@ -69,7 +85,7 @@ export default function FollowUpsList() {
   const exportCsv = () => {
     const rows = [['Type', 'Status', 'Name', 'Phone', 'Email', 'Asked for', 'Due', 'From', 'Job', 'What they said', 'Note', 'Received'],
       ...list.map((f) => [f.kind, STATUS[f.status]?.label || f.status, f.name, f.phone, f.email, f.when, when(f.due_at),
-        SOURCE_LABEL[f.source] || f.source, f.job, f.said, f.note, new Date(f.created_at).toLocaleString()])];
+        SOURCE_LABEL[f.source] || f.source, f.job, f.said, f.note, new Date(f.created_at).toLocaleString([], tz())])];
     const url = URL.createObjectURL(new Blob([rows.map((r) => r.map(csvCell).join(',')).join('\n')], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url; a.download = `follow-ups-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
@@ -162,7 +178,15 @@ export default function FollowUpsList() {
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap">
                     <div className="text-gray-200">{f.when || <span className="text-gray-500">No time given</span>}</div>
-                    {f.due_at && <div className="text-[11px] text-gray-500">{when(f.due_at)}</div>}
+                    {f.due_at && <div className="text-[11px] text-gray-400"><i className="fa-regular fa-clock mr-1"></i>{when(f.due_at)}</div>}
+                    {f.due_at && ['open', 'scheduled', 'failed'].includes(f.status) && (() => {
+                      const c = countdown(f.due_at, now);
+                      return (
+                        <div className={`text-[11px] mt-0.5 font-medium tabular-nums ${c.due ? 'text-amber-300' : 'text-sky-300'}`}>
+                          <i className={`fa-solid ${c.due ? 'fa-bell' : 'fa-hourglass-half'} mr-1`}></i>{c.text}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="px-4 py-3">
                     <span className={`text-xs px-2 py-0.5 rounded-full whitespace-nowrap ${STATUS[f.status]?.cls || ''}`}>

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { outboundApi, Campaign, CallsResponse, OutboundCall, CallNote, CrmStatus } from '../utils/outboundApi';
+import { outboundApi, leadCampaignApi, LeadCampaign, CallsResponse, OutboundCall, CallNote, CrmStatus } from '../utils/outboundApi';
 import { STATUS_STYLE, OUTCOME_STYLE, statusLabel, outcomeLabel } from '../utils/callStatus';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import AgentPicker, { useAgentChoices } from './AgentPicker';
+import { tz } from '../utils/time';
 
 // Outbound Job Calls: contacts from your CRM (fetched from its API, set up in
 // Settings > Webhooks) or a CSV are called by the AI agent
@@ -13,6 +14,14 @@ import AgentPicker, { useAgentChoices } from './AgentPicker';
 // batches existed) its source and the minute it was added.
 const batchOf = (c: OutboundCall) => c.batch || `${c.source}|${(c.created_at || '').slice(0, 16)}`;
 const PAGE = 100;
+
+// A CSV cell: quoted when needed; text that a spreadsheet would run as a formula is kept as text.
+const csvCell = (v: unknown) => {
+  let t = v == null ? '' : String(v);
+  if (/^[=@]/.test(t)) t = `'${t}`;
+  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+const csvDate = (v?: string | null) => (v ? new Date(v).toLocaleString([], tz()) : '');
 const LIVE = ['dialing', 'ringing', 'in_progress'];
 
 export default function OutboundCalls() {
@@ -20,8 +29,17 @@ export default function OutboundCalls() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [uploading, setUploading] = useState(false);
-  // Which script the uploaded contacts get (rows with a Campaign column keep theirs).
-  const [campaign, setCampaign] = useState<Campaign>('applicants');
+  // Which script the uploaded contacts get (rows with a Campaign column keep
+  // theirs): 'applicants', or the id of a lead campaign (Settings › Agent ›
+  // Lead Generation; only campaigns that are on can be picked).
+  const [campaign, setCampaign] = useState<string>('applicants');
+  const [leadCampaigns, setLeadCampaigns] = useState<LeadCampaign[]>([]);
+  useEffect(() => { leadCampaignApi.get().then((v) => setLeadCampaigns(v.campaigns)).catch(() => {}); }, []);
+  const leadById = useMemo(() => new Map(leadCampaigns.map((l) => [l.id, l])), [leadCampaigns]);
+  const pickable = leadCampaigns.filter((l) => l.enabled);
+  useEffect(() => {   // the picked campaign was switched off or deleted
+    if (campaign !== 'applicants' && leadCampaigns.length && !pickable.some((l) => l.id === campaign)) setCampaign('applicants');
+  }, [leadCampaigns]);
   const [transcriptOf, setTranscriptOf] = useState<OutboundCall | null>(null);
   const [previewOf, setPreviewOf] = useState<OutboundCall | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -74,6 +92,40 @@ export default function OutboundCalls() {
   }, [data]);
   useEffect(() => { setPage(0); }, [show]);
 
+  // Export the contacts in the current view (every page) with all their statuses.
+  const exportCsv = () => {
+    const transferText = (c: OutboundCall) => {
+      const t = c.transfer;
+      if (!t) return '';
+      if (t.status === 'transferred') return `Put through to ${t.label || 'live agent'}`;
+      if (t.status === 'callback') return `Callback ${t.when || 'office hours'}`;
+      if (t.status === 'callback_declined') return 'All busy: no callback wanted';
+      return 'Transfer requested';
+    };
+    const rows: unknown[][] = [['First name', 'Last name', 'Phone', 'Email', 'Postcode', 'Applicant ID', 'Campaign',
+      'Job title', 'Job ID', 'Employer', 'Location', 'Salary', 'Status', 'Outcome', 'Screening', 'Transfer', 'Callback asked for',
+      'Send details', 'Attempts', 'Next retry', 'Agent', 'Answered at', 'Error', 'Held reason', 'Source', 'Added', 'Last updated',
+      'What the contact said']];
+    for (const c of shown) {
+      const lc = c.lead_campaign_id ? leadById.get(c.lead_campaign_id) : undefined;
+      rows.push([c.applicant.first_name, c.applicant.last_name, c.applicant.phone, c.applicant.email, c.applicant.postcode,
+        c.applicant.applicant_id, c.campaign === 'leads' ? `Lead${lc ? `: ${lc.name}` : ''}` : 'Applicants',
+        c.job.job_title, c.job.job_id, c.job.employer, c.job.location, c.job.salary,
+        statusLabel(c.status), c.outcome ? outcomeLabel(c.outcome) : '', verdictOf(c)?.label || '', transferText(c),
+        c.callback_when, c.send_details ? 'Yes' : '', c.attempts, c.status === 'queued' ? csvDate(c.next_attempt_at) : '',
+        c.agent_name, csvDate(c.answered_at), c.error, c.held_reason,
+        c.source === 'crm' ? 'CRM' : c.source.startsWith('csv') ? 'CSV upload' : c.source,
+        csvDate(c.created_at), csvDate(c.updated_at),
+        (c.notes || []).map((n) => n.applicant).filter(Boolean).join(' | ')]);
+    }
+    // The BOM lets Excel read £ and accented names correctly.
+    const blob = new Blob(['\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `contacts-and-calls-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const toggle = (id: string) => setSelected((cur) => {
     const next = new Set(cur);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -122,7 +174,7 @@ export default function OutboundCalls() {
       if (added.length) { setShow('last'); setTimeout(() => setFresh(new Set()), 8000); }
       setNotice({ ok: true, text: r.added
         ? `Data refreshed: ${r.added} new contact${r.added === 1 ? '' : 's'} added to the list (highlighted)`
-          + `${r.already_imported ? `, ${r.already_imported} already here` : ''}${r.already_called ? `, ${r.already_called} already called (not queued again)` : ''}`
+          + `${r.already_imported ? `, ${r.already_imported} already here` : ''}${r.already_called ? `, ${r.already_called} already called (not queued again: GuardRails › Call Rules › Same contact fetched again)` : ''}`
           + `${r.rejected?.length ? `, ${r.rejected.length} rejected` : ''}.`
         : `Data refreshed: no new contacts (${r.fetched} fetched, ${r.already_imported} already here`
           + `${r.already_called ? `, ${r.already_called} already called` : ''}).` });
@@ -151,9 +203,13 @@ export default function OutboundCalls() {
     setUploading(true);
     setNotice(null);
     try {
-      const r = await outboundApi.uploadCsv(file, campaign);
+      const r = campaign === 'applicants'
+        ? await outboundApi.uploadCsv(file, 'applicants')
+        : await outboundApi.uploadCsv(file, 'leads', campaign);
       const parts = [`${r.added} contact${r.added === 1 ? '' : 's'} added`];
-      if (r.skipped.length) parts.push(`${r.skipped.length} already queued`);
+      const called = r.skipped.filter((x: any) => x.reason === 'already called').length;
+      if (r.skipped.length - called) parts.push(`${r.skipped.length - called} already queued`);
+      if (called) parts.push(`${called} already called (not queued again: GuardRails › Call Rules › Same contact fetched again)`);
       if (r.rejected.length) parts.push(`${r.rejected.length} rejected (${r.rejected.slice(0, 3).map((x) => `row ${x.row}: ${x.reason}`).join('; ')})`);
       setNotice({ ok: r.rejected.length === 0, text: parts.join(', ') + '.' });
     } catch (e: any) {
@@ -224,15 +280,15 @@ export default function OutboundCalls() {
             </button>
           </div>
           <p className="text-sm text-gray-400">
-            Contacts are fetched from your CRM's API and queued here; the status of each finished call is sent back to it. Anyone the agent has already called is not queued again (Settings › GuardRails).
+            Contacts are fetched from your CRM's API and queued here; the status of each finished call is sent back to it. Anyone the agent has already called about the same job is not queued again (Settings › GuardRails › Call Rules › Same contact fetched again).
             Refresh data fetches the latest now.
           </p>
           <div className="text-xs rounded-lg bg-gray-800/40 border border-gray-700/60 px-3 py-2.5">
             {!crm?.last ? <span className="text-gray-500">Not fetched yet.</span> : crm.last.error ? (
-              <span className="text-red-300"><i className="fa-solid fa-circle-xmark mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString()} failed: {crm.last.error}</span>
+              <span className="text-red-300"><i className="fa-solid fa-circle-xmark mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString([], tz())} failed: {crm.last.error}</span>
             ) : (
               <span className="text-gray-300">
-                <i className="fa-solid fa-circle-check text-emerald-400 mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString()}:{' '}
+                <i className="fa-solid fa-circle-check text-emerald-400 mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString([], tz())}:{' '}
                 {crm.last.fetched} fetched, {crm.last.added} new, {crm.last.already_imported} already here
                 {crm.last.already_called ? `, ${crm.last.already_called} already called` : ''}
                 {crm.last.rejected?.length ? `, ${crm.last.rejected.length} rejected` : ''}
@@ -254,7 +310,7 @@ export default function OutboundCalls() {
                     {s.phone && <span className="text-gray-500">{s.phone}</span>}
                     <span className={`ml-auto px-2 py-0.5 rounded-full ${s.reason === 'already called' ? 'bg-amber-500/15 text-amber-300'
                       : s.reason === 'already here' ? 'bg-sky-500/15 text-sky-300' : 'bg-red-500/15 text-red-300'}`}>
-                      {s.reason === 'already called' && s.at ? `called ${new Date(s.at).toLocaleString()}` : s.reason}
+                      {s.reason === 'already called' && s.at ? `called ${new Date(s.at).toLocaleString([], tz())}` : s.reason}
                     </span>
                   </li>
                 ))}
@@ -291,7 +347,7 @@ export default function OutboundCalls() {
           </a>
           <div className="grid grid-cols-2 gap-2">
             {([['applicants', 'Applicants', 'People who applied: the job call with its screening questions'],
-               ['leads', 'Leads (headhunting)', "People who haven't applied: the leads script"]] as [Campaign, string, string][]).map(([id, title, desc]) => (
+               ...pickable.map((l) => [l.id, l.name, `Leads (haven't applied): ${l.role}`])] as [string, string, string][]).map(([id, title, desc]) => (
               <button key={id} type="button" onClick={() => setCampaign(id)}
                 className={`text-left p-3 rounded-lg border text-sm ${campaign === id ? 'border-violet-500 bg-violet-600/10 text-white' : 'border-gray-700 text-gray-400 hover:border-gray-600'}`}>
                 <i className={`fa-solid ${campaign === id ? 'fa-circle-dot text-violet-400' : 'fa-circle text-gray-600'} mr-2`}></i>{title}
@@ -299,7 +355,10 @@ export default function OutboundCalls() {
               </button>
             ))}
           </div>
-          <p className="text-xs text-gray-500">A <strong className="text-gray-400">Campaign</strong> column in the CSV (applicants / leads) overrides this per row. Leads may leave Job Title empty; add a <strong className="text-gray-400">Postcode</strong> column so the agent can confirm it.</p>
+          {leadCampaigns.length > 0 && pickable.length === 0 && (
+            <p className="text-xs text-amber-300">All lead campaigns are switched off (Settings › Agent › Lead Generation).</p>
+          )}
+          <p className="text-xs text-gray-500">A <strong className="text-gray-400">Campaign</strong> column in the CSV (applicants / leads / a lead campaign's name) overrides this per row. Leads may leave Job Title empty; add a <strong className="text-gray-400">Postcode</strong> column so the agent can confirm it.</p>
           <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={(e) => onUpload(e.target.files?.[0])} />
           <button onClick={() => fileRef.current?.click()} disabled={uploading}
             className="w-full border-2 border-dashed border-gray-700 hover:border-violet-500 rounded-xl py-8 text-gray-400 hover:text-violet-300 transition-all disabled:opacity-50">
@@ -325,14 +384,19 @@ export default function OutboundCalls() {
           <select value={view} onChange={(e) => setShow(e.target.value || 'all')}
             className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-xs text-gray-200 max-w-[280px]">
             <option value="all">All contacts</option>
-            {lastFetch && <option value="last">Last fetch from CRM ({lastFetch.count}, {new Date(lastFetch.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })})</option>}
+            {lastFetch && <option value="last">Last fetch from CRM ({lastFetch.count}, {new Date(lastFetch.at).toLocaleString([], tz({ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))})</option>}
             {batches.map((b) => (
               <option key={b.key} value={b.key}>
-                {b.source === 'crm' ? 'CRM fetch' : b.source.startsWith('csv') ? 'CSV upload' : b.source} · {new Date(b.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} ({b.count})
+                {b.source === 'crm' ? 'CRM fetch' : b.source.startsWith('csv') ? 'CSV upload' : b.source} · {new Date(b.at).toLocaleString([], tz({ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))} ({b.count})
               </option>
             ))}
           </select>
           <div className="ml-auto flex items-center gap-2">
+            <button onClick={exportCsv} disabled={!shown.length}
+              title={view === 'all' ? 'Download every contact with its call status' : 'Download the contacts in this view with their call status'}
+              className="px-3 py-1.5 rounded-lg border border-gray-700 text-gray-300 text-xs hover:border-gray-500 disabled:opacity-40 flex items-center gap-1.5">
+              <i className="fa-solid fa-file-csv"></i>Export CSV ({shown.length})
+            </button>
             {selected.size > 0 && (
               <button onClick={() => setSelected(new Set())} className="text-xs text-gray-400 hover:text-gray-200">Clear selection</button>
             )}
@@ -376,14 +440,23 @@ export default function OutboundCalls() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="text-gray-200">{c.job.job_title}
-                        {c.campaign === 'leads' && <span className="ml-2 text-[10px] uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">Lead</span>}
+                        {c.campaign === 'leads' && (() => {
+                          const lc = c.lead_campaign_id ? leadById.get(c.lead_campaign_id) : undefined;
+                          const off = lc ? !lc.enabled : false;
+                          return (
+                            <span title={off ? 'This campaign is switched off: the call waits in the queue' : 'Lead campaign'}
+                              className={`ml-2 text-[10px] px-1.5 py-0.5 rounded border ${off ? 'bg-gray-700/40 text-gray-400 border-gray-600' : 'bg-sky-500/15 text-sky-300 border-sky-500/30'}`}>
+                              Lead{lc ? `: ${lc.name}` : ''}{off ? ' (off)' : ''}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <div className="text-xs text-gray-400">{[c.job.employer, c.job.location, c.job.salary].filter(Boolean).join(' · ')}</div>
                     </td>
                     <td className="px-4 py-3">
                       <span className={`text-xs px-2 py-0.5 rounded-full ${STATUS_STYLE[c.status] || STATUS_STYLE.queued}`}>{statusLabel(c.status)}</span>
                       {c.next_attempt_at && c.status === 'queued' && (
-                        <div className="text-xs text-gray-500 mt-1">retry {new Date(c.next_attempt_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                        <div className="text-xs text-gray-500 mt-1">retry {new Date(c.next_attempt_at).toLocaleTimeString([], tz({ hour: '2-digit', minute: '2-digit' }))}</div>
                       )}
                       {c.status === 'callback' && c.callback_when && (
                         <div className="text-xs text-sky-300/80 mt-1"><i className="fa-regular fa-clock mr-1"></i>asked: {c.callback_when}</div>
@@ -574,7 +647,7 @@ function CallNotes({ notes }: { notes: CallNote[] }) {
             <div className="flex flex-wrap items-center gap-1.5 mb-1">
               <span className={`text-[10px] px-1.5 py-0.5 rounded ${kind.style}`}>{kind.label}</span>
               {n.interrupted && <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300">Interrupted the agent</span>}
-              <span className="ml-auto text-[10px] text-gray-500">{new Date(n.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+              <span className="ml-auto text-[10px] text-gray-500">{new Date(n.at).toLocaleTimeString([], tz({ hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</span>
             </div>
             <div className="text-sm text-white">"{n.applicant}"</div>
             <div className="text-xs text-gray-400 mt-0.5"><span className="text-gray-500">Agent replied:</span> {n.agent}</div>

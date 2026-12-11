@@ -33,7 +33,7 @@ const GROUPS: Group[] = [
       { id: 'referral', label: 'Referral Offer', icon: 'fa-gift', note: 'Saved with Save referral offer.' },
       { id: 'voicemail', label: 'Voicemail', icon: 'fa-voicemail', note: 'Saved with Save voicemail.' },
       { id: 'behavior', label: 'Scripts', icon: 'fa-comments', note: 'Scripts: Save Configuration. Screening questions: their own Save button.' },
-      { id: 'leads', label: 'Lead Generation', icon: 'fa-bullseye', note: 'Saved with Save leads script.' },
+      { id: 'leads', label: 'Lead Generation', icon: 'fa-bullseye', note: 'On/off switches save at once; scripts with Save campaigns.' },
       { id: 'knowledge', label: 'Knowledge Base', icon: 'fa-book' },
       { id: 'languages', label: 'Languages', icon: 'fa-language' },
     ],
@@ -45,7 +45,7 @@ const GROUPS: Group[] = [
       { id: 'provider', label: 'SIP / VoIP Account', icon: 'fa-server' },
       { id: 'inbound', label: 'Inbound Calls', icon: 'fa-headset' },
       { id: 'rules', label: 'Outbound Calling', icon: 'fa-clock' },
-      { id: 'callparams', label: 'Call Parameters', icon: 'fa-sliders', note: 'Max call duration saves instantly; the rest with Save Configuration.' },
+      { id: 'callparams', label: 'Call Parameters', icon: 'fa-sliders', note: 'Saved with Save Configuration. The longest call is set in GuardRails › Call Rules.' },
     ],
   },
   {

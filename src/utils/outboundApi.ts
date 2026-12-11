@@ -52,7 +52,6 @@ export interface InboundSettings {
   local_port: string;
   greeting: string;
   max_concurrent: number;
-  max_minutes: number;
 }
 
 export interface InboundStatus {
@@ -160,6 +159,7 @@ export type Campaign = 'applicants' | 'leads';
 export interface OutboundCall {
   id: string;
   campaign?: Campaign;  // leads: the headhunting script (Settings › Agent › Lead Generation)
+  lead_campaign_id?: string | null;  // which lead campaign
   source: string;
   batch?: string;
   applicant: { applicant_id?: string; first_name?: string; last_name?: string; phone: string; email?: string; postcode?: string };
@@ -172,6 +172,8 @@ export interface OutboundCall {
   assigned_agent_id?: string | null;
   /** The Outbound Agent that made the last attempt. */
   agent_name?: string | null;
+  answered_at?: string | null;
+  held_reason?: string | null;
   /** Live-agent transfer: put through, or a callback when every extension was busy. */
   transfer?: { status: 'requested' | 'transferred' | 'callback' | 'callback_declined'; label?: string; when?: string; reason?: string } | null;
   attempts: number;
@@ -248,6 +250,9 @@ export const telephonyApi = {
   // Make Outbound Call dial pad: the agent phones a number over the SIP Account.
   dialed: () => call<{ calls: InboundCall[] }>('/api/telephony/dialed'),
   dial: (number: string, name = '', opening = '', agentId = '') => call<{ id: string }>('/api/telephony/dial', { method: 'POST', body: JSON.stringify({ number, name, opening, agent_id: agentId }) }),
+  /** Dial pad with a lead campaign's script: queued as a lead of that campaign and dialled at once. */
+  dialLead: (number: string, name: string, postcode: string, leadCampaignId: string, agentId = '') =>
+    call<OutboundCall>('/api/telephony/dial-lead', { method: 'POST', body: JSON.stringify({ number, name, postcode, lead_campaign_id: leadCampaignId, agent_id: agentId }) }),
   dialOpening: () => call<{ opening: string }>('/api/telephony/dial/opening'),
   hangup: (id: string) => call(`/api/telephony/dialed/${id}/hangup`, { method: 'POST' }),
   /** Put a live dial-pad call through to a live agent: an extension id, a typed extension/number, or {} for the next free one. */
@@ -383,15 +388,18 @@ export const outboundApi = {
   crmStatus: () => call<CrmStatus>('/api/outbound/crm/status'),
   crmResend: () => call<{ tried: number; sent: number; failed: number; status: CrmStatus }>('/api/outbound/crm/resend', { method: 'POST' }),
   list: () => call<CallsResponse>('/api/outbound/calls'),
-  /** campaign: for rows without a Campaign column ('applicants' or 'leads'). */
-  uploadCsv: (file: File, campaign: Campaign = 'applicants') => {
+  /** campaign: for rows without a Campaign column ('applicants' or 'leads');
+   *  leadCampaignId: the lead campaign those leads go into. */
+  uploadCsv: (file: File, campaign: Campaign = 'applicants', leadCampaignId = '') => {
     const form = new FormData();
     form.append('file', file);
     return call<{ added: number; skipped: any[]; rejected: Array<{ row: number; reason: string; name: string }> }>(
-      `/api/outbound/upload-csv?campaign=${campaign}`, { method: 'POST', body: form });
+      `/api/outbound/upload-csv?campaign=${campaign}&lead_campaign=${encodeURIComponent(leadCampaignId)}`, { method: 'POST', body: form });
   },
   /** agentId: the Outbound Agent to make the call; '' = the agents take turns. */
   dial: (id: string, agentId = '') => call<OutboundCall>(`/api/outbound/calls/${id}/dial`, { method: 'POST', body: JSON.stringify({ agent_id: agentId }) }),
+  getCall: (id: string) => call<OutboundCall>(`/api/outbound/calls/${id}`),
+  hangupCall: (id: string) => call<{ ok: boolean }>(`/api/outbound/calls/${id}/hangup`, { method: 'POST' }),
   dialAll: (agentId = '') => call<{ requested: number }>('/api/outbound/dial-all', { method: 'POST', body: JSON.stringify({ agent_id: agentId }) }),
   cancel: (id: string) => call<OutboundCall>(`/api/outbound/calls/${id}/cancel`, { method: 'POST' }),
   remove: (id: string) => call(`/api/outbound/calls/${id}`, { method: 'DELETE' }),
@@ -446,7 +454,9 @@ export interface LeadQuestion {
 }
 
 export interface LeadCampaign {
-  enabled: boolean;
+  id: string;           // '' until first saved
+  name: string;
+  enabled: boolean;     // off: its queued calls are not dialled
   role: string;
   opening: string;
   not_interested_retry: string;
@@ -462,7 +472,14 @@ export interface LeadCampaign {
   no_transfer_line: string;
 }
 
+export interface LeadCampaigns {
+  campaigns: LeadCampaign[];
+  template: LeadCampaign;   // the default script, for a new campaign
+}
+
 export const leadCampaignApi = {
-  get: () => call<LeadCampaign>('/api/screening/leads'),
-  save: (s: LeadCampaign) => call<LeadCampaign>('/api/screening/leads', { method: 'PUT', body: JSON.stringify(s) }),
+  get: () => call<LeadCampaigns>('/api/screening/leads'),
+  save: (campaigns: LeadCampaign[]) => call<LeadCampaigns>('/api/screening/leads', { method: 'PUT', body: JSON.stringify({ campaigns }) }),
+  setEnabled: (id: string, enabled: boolean) =>
+    call<LeadCampaigns>(`/api/screening/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
 };

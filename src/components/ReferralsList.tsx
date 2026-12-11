@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { API_BASE } from '../utils/agentApi';
+import { tz } from '../utils/time';
 
 // Referrals: people that applicants who were not interested referred on a
 // job call (Settings › Agent › Referral Offer).
@@ -98,7 +99,7 @@ export default function ReferralsList() {
                     <td className="py-3 pr-4">
                       <p className="text-white font-medium">{r.name || '—'}</p>
                       <p className="text-gray-400">{r.phone}</p>
-                      <p className="text-xs text-gray-500">{new Date(r.created_at).toLocaleString()}</p>
+                      <p className="text-xs text-gray-500">{new Date(r.created_at).toLocaleString([], tz())}</p>
                     </td>
                     <td className="py-3 pr-4">
                       <p className="text-gray-200">{r.referred_by || '—'}</p>

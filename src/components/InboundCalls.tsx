@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { telephonyApi, InboundCall, InboundCallDetail, InboundStats, InboundStatus } from '../utils/outboundApi';
 import { STATUS_STYLE as SHARED_STYLE, ENDED_TALKING, statusLabel } from '../utils/callStatus';
+import { tz, startOfTodayMs } from '../utils/time';
 
 // Inbound Calls page: every call the agent answered on the inbound
 // extension, live and past. Search, filter, open a call to read its
@@ -11,7 +12,7 @@ type StatusFilter = 'all' | 'live' | 'completed' | 'decided' | 'failed';
 
 const input = 'bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:border-violet-500 outline-none';
 
-const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
+const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], tz()) : '—');
 
 function seconds(c: InboundCall) {
   if (!c.answered_at) return 0;
@@ -88,7 +89,7 @@ export default function InboundCalls() {
 
   const filtered = useMemo(() => {
     const now = Date.now();
-    const since = range === 'today' ? new Date(new Date().toDateString()).getTime()
+    const since = range === 'today' ? startOfTodayMs()
       : range === '7d' ? now - 7 * 864e5 : range === '30d' ? now - 30 * 864e5 : 0;
     const q = query.trim().toLowerCase();
     return calls.filter((c) => {
@@ -251,7 +252,7 @@ export default function InboundCalls() {
                 {[
                   ['Status', statusLabel(selectedCall.status) + (selectedCall.callback_when ? ` (${selectedCall.callback_when})` : '')],
                   ['Duration', mmss(seconds(selectedCall))],
-                  ['Answered', selectedCall.answered_at ? new Date(selectedCall.answered_at).toLocaleTimeString() : '—'],
+                  ['Answered', selectedCall.answered_at ? new Date(selectedCall.answered_at).toLocaleTimeString([], tz()) : '—'],
                   ['Ended by', selectedCall.ended_by ? (selectedCall.ended_by === 'agent' ? 'Agent' : 'Caller') : isLive(selectedCall) ? 'In progress' : '—'],
                 ].map(([k, v]) => (
                   <div key={k} className="bg-gray-800/60 rounded-lg px-3 py-2">

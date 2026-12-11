@@ -33,7 +33,7 @@ from typing import Callable, Optional
 
 from loguru import logger
 
-from app.services import spoken_numbers, voice
+from app.services import fillers, spoken_numbers, voice
 
 AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"
 CONNECT_TIMEOUT = 8.0       # seconds to connect and have the settings accepted
@@ -144,12 +144,18 @@ def _functions(extra: Optional[list] = None) -> list:
     ]
 
 
+def _filler_rule(s: dict) -> str:
+    """Settings > Voice > Pace > Natural fillers, for the Voice Agent's LLM."""
+    rule = fillers.VOICE_AGENT_RULE.get(fillers.level(s))
+    return "\n" + rule if rule else ""
+
+
 def settings_message(prompt: str, greeting: str, s: Optional[dict] = None, functions: Optional[list] = None) -> dict:
     s = s or voice.get_settings(fresh=True)
     dg = s["deepgram"]
     provider = dg.get("agent_llm_provider") or "open_ai"
     think = {"provider": {"type": provider, "model": dg.get("agent_llm_model") or "gpt-4o-mini"},
-             "prompt": prompt[:PROMPT_MAX - len(CALL_RULES)] + CALL_RULES,
+             "prompt": prompt[:PROMPT_MAX - len(CALL_RULES) - 600] + CALL_RULES + _filler_rule(s),
              "functions": _functions(functions)}
     try:
         think["provider"]["temperature"] = max(0.0, min(1.0, float(dg.get("agent_temperature") or 0.5)))
@@ -474,9 +480,12 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
             why = transfer(str(args.get("reason") or last_user["text"]))
             content = ("Say exactly: \"Of course, let me put you through to one of my colleagues now. Please hold "
                        "the line.\" Then say nothing more." if not why else
-                       f"Nobody can take the call right now ({why}). Apologise, then offer: a colleague calls them "
-                       "back (ask when suits them, then call end_call with outcome callback and callback_when), or "
-                       "they leave a message (let them say it, then call take_message).")
+                       f"Nobody can take the call right now ({why}). Do not end the call. Apologise, tell them our "
+                       "office hours, and ask if they'd like a colleague to call them back during those hours. If yes, "
+                       "ask what day and time suits them; if they pick a time outside office hours, explain and ask "
+                       "for one within them. Confirm the day and time back to them, then call end_call with outcome "
+                       "callback and callback_when. If they'd rather leave a message, let them say it, then call "
+                       "take_message. If they don't want either, tell them they can call back during office hours.")
         elif name == "take_message":
             msg = str(args.get("message") or "").strip()
             try:

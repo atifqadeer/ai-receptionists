@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { notInterestedApi, NotInterestedEntry } from '../utils/outboundApi';
+import { tz } from '../utils/time';
 
 // Not interested: contacts who said on a call that they are not interested.
 // Shown under the Do Not Call list. They are held for the Call Rules
@@ -16,7 +17,7 @@ function csvCell(v: string) {
   return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
 
-const day = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+const day = (iso: string) => new Date(iso).toLocaleDateString([], tz({ day: 'numeric', month: 'short', year: 'numeric' }));
 
 export default function NotInterestedList({ onDncChange }: { onDncChange?: () => void }) {
   const [entries, setEntries] = useState<NotInterestedEntry[] | null>(null);
@@ -56,8 +57,8 @@ export default function NotInterestedList({ onDncChange }: { onDncChange?: () =>
 
   const exportCsv = () => {
     const rows = [['Number', 'Name', 'Job', 'Last said', 'Times', 'Not called until', 'Source', 'What they said'],
-      ...list.map((e) => [e.number, e.name, e.job || '', new Date(e.at).toLocaleString(), String(e.times || 1),
-        isHeld(e) ? new Date(e.held_until!).toLocaleString() : '', sourceLabel(e.source), e.said || ''])];
+      ...list.map((e) => [e.number, e.name, e.job || '', new Date(e.at).toLocaleString([], tz()), String(e.times || 1),
+        isHeld(e) ? new Date(e.held_until!).toLocaleString([], tz()) : '', sourceLabel(e.source), e.said || ''])];
     const url = URL.createObjectURL(new Blob([rows.map((r) => r.map(csvCell).join(',')).join('\n')], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url; a.download = `not-interested-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
@@ -136,7 +137,7 @@ export default function NotInterestedList({ onDncChange }: { onDncChange?: () =>
                   </td>
                   <td className="px-4 py-3 text-gray-300">{e.name || <span className="text-gray-600">—</span>}</td>
                   <td className="px-4 py-3 text-gray-300 max-w-[14rem] truncate" title={e.job}>{e.job || <span className="text-gray-600">—</span>}</td>
-                  <td className="px-4 py-3 text-gray-400 whitespace-nowrap" title={new Date(e.at).toLocaleString()}>
+                  <td className="px-4 py-3 text-gray-400 whitespace-nowrap" title={new Date(e.at).toLocaleString([], tz())}>
                     {day(e.at)}
                     {(e.times || 1) > 1 && <span className="ml-1.5 text-[11px] text-gray-500">×{e.times}</span>}
                     <div className="text-[11px] text-gray-500">{sourceLabel(e.source)}</div>
@@ -145,7 +146,7 @@ export default function NotInterestedList({ onDncChange }: { onDncChange?: () =>
                     {e.on_dnc ? (
                       <span className="text-xs px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">On Do Not Call</span>
                     ) : isHeld(e) ? (
-                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300" title={new Date(e.held_until!).toLocaleString()}>
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300" title={new Date(e.held_until!).toLocaleString([], tz())}>
                         Not called until {day(e.held_until!)}
                       </span>
                     ) : (

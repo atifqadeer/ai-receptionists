@@ -13,8 +13,9 @@ time, in the friendly wording given. A question is either
 
 Passed every must-pass question: the applicant is put through to a live
 agent (Agents Setup's extensions; a callback when none is free). Failed one:
-the agent thanks them, says what the role needs, and ends the call with the
-outcome "not_qualified". A must-pass answer still unclear after asking again:
+the agent thanks them, explains what the role needs (every must-pass
+requirement), answers their questions about it and only then says goodbye;
+the outcome is "not_qualified". A must-pass answer still unclear after asking again:
 "review": no transfer, a recruiter calls them back (Follow-ups page).
 
 The setup is the MySQL document "screening". On a call the progress and the
@@ -277,6 +278,11 @@ class Screener:
                 return q.get("need") or a["label"].lower()
         return ""
 
+    def requirements(self) -> list:
+        """What the role needs: every must-pass question's requirement."""
+        return [q.get("need") or q["label"].lower() for q in self.questions
+                if q.get("rule") in ("yes", "no", "min") and q.get("on_fail") != "follow_up"]
+
     def record(self, answer: str, value: str = "", qid: str = "") -> dict:
         """Record the answer to the current question (or `qid`). Returns
         {"result", "next": the next question or None, "verdict", "again":
@@ -323,6 +329,38 @@ def failed_line(need: str, name: str = "") -> str:
     return (f"Thank you for being so open with me. For this role we do need {need}, so I can't put you forward for "
             f"it today. I'll note your details, and a recruiter will be in touch if something suitable comes up. "
             f"Thank you for your time{', ' + name if name else ''}. Goodbye.")
+
+
+def _join(items: list) -> str:
+    items = [i for i in dict.fromkeys(items) if i]
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1] if items else ""
+
+
+def requirements_line(needs: list) -> str:
+    """'For this role we need an active NMC PIN, the right to work in the UK and ...'"""
+    return f"For this role we need {_join(needs)}." if needs else ""
+
+
+_BYE = re.compile(r"\s*(thank you for your time[^.?!]*[.?!]\s*)?(good ?bye|bye)[^.?!]*[.?!]?\s*$", re.I)
+
+
+def failed_info_line(need: str, needs: list, lead_line: str = "") -> str:
+    """Not qualified: don't hang up. Say why, give the full requirements and
+    ask if they have questions about them."""
+    need = need or "a few things you don't have just yet"
+    opening = _BYE.sub("", lead_line).strip() if lead_line else ""
+    opening = opening or (f"Thank you for being so open with me. For this role we do need {need}, so I can't put "
+                          f"you forward for it just yet.")
+    others = [n for n in needs if n != need]
+    full = f" Just so you have the full picture, the role needs {_join(needs)}." if others else ""
+    return (f"{opening}{full} Once you have {need}, you're very welcome to get back in touch with us, and I'll keep "
+            f"your details on file in case something suitable comes up. Do you have any questions about the "
+            f"requirements?")
+
+
+def failed_goodbye(need: str, name: str = "") -> str:
+    tail = f" and do get back in touch once you have {need}" if need else ""
+    return f"Thank you for your time{', ' + name if name else ''}. Best of luck{tail}. Goodbye."
 
 
 REVIEW_LINE = ("Thank you, that's everything I need. One of our recruiters will call you shortly to go through a "

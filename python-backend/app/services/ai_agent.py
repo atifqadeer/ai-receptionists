@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 from typing import AsyncGenerator, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from loguru import logger
 from openai import AsyncOpenAI, OpenAI
 
@@ -267,7 +267,7 @@ AVAILABLE INTENTS:
             text, intent, action = own
             self.conversation_history[call_id].append({"role": "assistant", "content": text})
             return AgentResponse(message=text, intent=intent, confidence=1.0, call_id=call_id,
-                                 timestamp=datetime.utcnow().isoformat(),
+                                 timestamp=datetime.now(timezone.utc).isoformat(),
                                  requires_action=action.get("action") != "none", action_data=action)
 
         # Chat: "call me back tomorrow", "can I book a meeting with the recruiter?"
@@ -276,7 +276,7 @@ AVAILABLE INTENTS:
             if follow:
                 self.conversation_history[call_id].append({"role": "assistant", "content": follow})
                 return AgentResponse(message=follow, intent="appointment_booking", confidence=1.0, call_id=call_id,
-                                     timestamp=datetime.utcnow().isoformat(), requires_action=False,
+                                     timestamp=datetime.now(timezone.utc).isoformat(), requires_action=False,
                                      action_data={"action": "follow_up_recorded"
                                                   if call_id not in self.chat_requests else "collecting_details"})
 
@@ -319,7 +319,7 @@ AVAILABLE INTENTS:
                 intent=intent,
                 confidence=1.0,
                 call_id=call_id,
-                timestamp=datetime.utcnow().isoformat(),
+                timestamp=datetime.now(timezone.utc).isoformat(),
                 requires_action=self._check_requires_action(intent),
                 action_data=self._get_action_data(intent, user_message)
             )
@@ -352,7 +352,7 @@ AVAILABLE INTENTS:
                 intent=intent,
                 confidence=0.95,
                 call_id=call_id,
-                timestamp=datetime.utcnow().isoformat(),
+                timestamp=datetime.now(timezone.utc).isoformat(),
                 requires_action=self._check_requires_action(intent),
                 action_data=self._get_action_data(intent, user_message)
             )
@@ -373,7 +373,7 @@ AVAILABLE INTENTS:
                 intent=intent,
                 confidence=0.8,
                 call_id=call_id,
-                timestamp=datetime.utcnow().isoformat(),
+                timestamp=datetime.now(timezone.utc).isoformat(),
                 requires_action=self._check_requires_action(intent),
                 action_data=self._get_action_data(intent, user_message)
             )
@@ -875,7 +875,7 @@ Return only the category name, nothing else."""
         return {
             "call_id": call_id,
             "messages_count": len(history),
-            "ended_at": datetime.utcnow().isoformat(),
+            "ended_at": datetime.now(timezone.utc).isoformat(),
             "summary": "Call ended successfully",
             "role": state.topic if state else None,
             "screening_answers": state.answers if state else {},

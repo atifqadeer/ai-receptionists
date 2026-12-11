@@ -26,7 +26,8 @@ be called (again). Enforced on every way of placing a call: the auto dialer,
   blocked        emergency numbers (999, 911, 112...) are never dialled;
                  premium-rate numbers (09.., 1-900...) when
                  `block_premium_numbers`
-  call length    a job call is ended politely after `max_call_minutes`
+  call length    every call (job calls, dial pad, inbound) is ended politely
+                 after `max_call_minutes`
   disclosure     the opening says the caller is talking to an AI assistant
                  (`ai_disclosure`) and that the call may be recorded
                  (`recording_notice`); inbound and dial-pad greetings too
@@ -84,7 +85,7 @@ LIMITS = {   # field -> (min, max)
     "recall_after_days": (0, 365),
     "max_calls_per_week": (0, 50),
     "min_minutes_between_calls": (0, 1440),
-    "max_call_minutes": (1, 60),
+    "max_call_minutes": (1, 120),
 }
 BOOLS = ("callback_enabled", "wrong_number_to_dnc", "respect_quiet_hours", "block_premium_numbers",
          "ai_disclosure", "recording_notice")
@@ -536,6 +537,39 @@ _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
                  "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
 
 
+_REL_WORDS = {"fifteen": 15, "twenty five": 25, "twenty": 20, "thirty": 30, "forty five": 45, "forty": 40,
+              "fifty": 50, "sixty": 60, "ninety": 90}
+
+
+def relative_minutes(when: str) -> Optional[int]:
+    """Minutes from now for a length of time: "in 10 minutes", "after ten
+    minutes", "give me 15 mins", "half an hour", "a couple of hours", "in a
+    bit"; None when `when` names no length of time."""
+    from app.services.call_intents import REL_TIME
+    w = (when or "").lower()
+    for word, n in sorted({**_REL_WORDS, **_NUMBER_WORDS}.items(), key=lambda kv: -len(kv[0])):
+        w = re.sub(rf"\b{word}\b", str(n), w)
+    m = re.search(rf"\b{REL_TIME}\b", w)
+    if not m:
+        return None
+    hit = m.group(0)
+    unit = re.search(r"(hours?|hrs?|minutes?|mins?|bit)\b", hit).group(1)
+    if unit == "bit":
+        return 30
+    if "half an" in hit:
+        return 30
+    num = re.search(r"\d+", hit)
+    if num:
+        k = int(num.group(0))
+    elif "couple" in hit:
+        k = 2
+    elif "few" in hit:
+        k = 3 if unit.startswith("h") else 5
+    else:
+        k = 1                                  # "a" / "an"
+    return k * 60 if unit.startswith("h") else k
+
+
 def callback_at(when: str, default_minutes: Optional[int] = None, now: Optional[datetime] = None) -> datetime:
     """When to call back (or meet), from what they said: "in 2 hours",
     "tomorrow morning", "at 3pm", "Thursday at 2pm", "tomorrow at 3",
@@ -550,14 +584,8 @@ def callback_at(when: str, default_minutes: Optional[int] = None, now: Optional[
     w = re.sub(r"\bhalf past (\d{1,2})\b", r"\1:30", w)
     default = timedelta(minutes=default_minutes if default_minutes is not None else get()["callback_default_minutes"])
 
-    m = re.search(r"in (a|an|\d+|half an) (hour|hours|minute|minutes|bit)", w)
-    if m:
-        n, unit = m.group(1), m.group(2)
-        if n == "half an" or unit == "bit":
-            mins = 30
-        else:
-            k = 1 if n in ("a", "an") else int(n)
-            mins = k * 60 if unit.startswith("hour") else k
+    mins = relative_minutes((when or "").lower())   # before the number words become figures
+    if mins is not None:
         return (now + timedelta(minutes=mins)).astimezone(timezone.utc)
 
     # The day.

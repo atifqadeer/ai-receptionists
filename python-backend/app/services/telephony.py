@@ -120,7 +120,6 @@ DEFAULT_INBOUND = {
     "local_port": "5064",   # this PC's port for the inbound line (outbound uses 5062)
     "greeting": "",         # blank: the agent's greeting from Agent Setup
     "max_concurrent": 2,    # more calls at once get "busy"
-    "max_minutes": 15,      # longest call
 }
 
 
@@ -268,11 +267,18 @@ def normalize_phone(raw: str, country_code: str = "+44") -> Optional[str]:
     return "+" + digits
 
 
-def within_calling_hours(settings: dict, now: Optional[datetime] = None) -> bool:
+def app_timezone(settings: Optional[dict] = None) -> ZoneInfo:
+    """The time zone set in Settings > Calling > Outbound Calling (default
+    Europe/London): used for calling hours, Call Rules, the Dashboard,
+    Analytics and every date the app shows."""
     try:
-        tz = ZoneInfo(settings.get("timezone") or "Europe/London")
+        return ZoneInfo((settings if settings is not None else load_settings()).get("timezone") or "Europe/London")
     except Exception:
-        tz = ZoneInfo("Europe/London")
+        return ZoneInfo("Europe/London")
+
+
+def within_calling_hours(settings: dict, now: Optional[datetime] = None) -> bool:
+    tz = app_timezone(settings)
     now = (now or datetime.now(tz)).astimezone(tz)
     if now.weekday() not in (settings.get("calling_days") or [0, 1, 2, 3, 4]):
         return False
@@ -426,7 +432,7 @@ async def place_call(settings: dict, to_number: str, call_id: str) -> str:
         sip_uri = f"sip:{to_number}@{domain}"
     dial_to = sip_uri or to_number
     from app.services import call_rules
-    limit = 60 * int(call_rules.get()["max_call_minutes"])     # Call Rules: longest job call, in seconds
+    limit = 60 * int(call_rules.get()["max_call_minutes"])     # Call Rules: longest call, in seconds
 
     async with httpx.AsyncClient(timeout=20) as client:
         if pid in ("twilio", "signalwire"):

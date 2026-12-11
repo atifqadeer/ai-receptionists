@@ -87,8 +87,8 @@ export default function InboundSettings({ value, onChange, sipServer }: {
           <p className="text-xs text-gray-500 mt-1">More callers than this hear "busy".</p>
         </div>
         <div>
-          <label className={label}>Longest call (minutes)</label>
-          <input type="number" min={1} max={120} value={value.max_minutes} onChange={(e) => set({ max_minutes: Number(e.target.value) })} className={input} />
+          <label className={label}>Longest call</label>
+          <p className="text-xs text-gray-500 mt-2">Set once for every call in Settings › GuardRails › Call Rules.</p>
         </div>
       </div>
 

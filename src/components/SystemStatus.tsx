@@ -3,6 +3,7 @@ import { API_BASE } from '../utils/agentApi';
 import { outboundApi, telephonyApi } from '../utils/outboundApi';
 import { voiceApi } from '../utils/voiceApi';
 import { widgetApi } from '../utils/widgetApi';
+import { tz } from '../utils/time';
 
 // Dashboard: what is actually working right now,
 // read live from the backend (not from what was typed into a form).
@@ -175,7 +176,7 @@ export default function SystemStatus() {
           })}
         </div>
       )}
-      {checkedAt && <p className="text-[11px] text-gray-600 mt-3">Checked {checkedAt.toLocaleTimeString()}</p>}
+      {checkedAt && <p className="text-[11px] text-gray-600 mt-3">Checked {checkedAt.toLocaleTimeString([], tz())}</p>}
       </div>
       )}
     </div>

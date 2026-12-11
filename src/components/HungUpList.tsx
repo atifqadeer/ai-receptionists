@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { hungUpApi, HungUpCall } from '../utils/outboundApi';
+import { tz } from '../utils/time';
 
 // Hung up: calls where the other person put the phone down mid-conversation
 // (job calls, dial pad and inbound). Call Rules makes the number wait before
@@ -19,7 +20,7 @@ const OUTCOME_LABEL: Record<string, string> = {
 function csvCell(v: string) {
   return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
-const when = (iso: string) => (iso ? new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
+const when = (iso: string) => (iso ? new Date(iso).toLocaleString([], tz({ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) : '—');
 const dur = (s: number | null) => (s == null ? '—' : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
 
 export default function HungUpList() {
@@ -66,8 +67,8 @@ export default function HungUpList() {
 
   const exportCsv = () => {
     const rows = [['Number', 'Name', 'Type', 'Job', 'Hung up', 'Talked', 'Before hanging up', 'Their last words', 'Agent last said', 'Not called until'],
-      ...list.map((c) => [c.number, c.name, kindLabel(c.kind), c.job, c.at ? new Date(c.at).toLocaleString() : '', dur(c.talk_seconds),
-        OUTCOME_LABEL[c.outcome] || c.outcome, c.contact_last, c.agent_last, isHeld(c) ? new Date(c.held_until!).toLocaleString() : ''])];
+      ...list.map((c) => [c.number, c.name, kindLabel(c.kind), c.job, c.at ? new Date(c.at).toLocaleString([], tz()) : '', dur(c.talk_seconds),
+        OUTCOME_LABEL[c.outcome] || c.outcome, c.contact_last, c.agent_last, isHeld(c) ? new Date(c.held_until!).toLocaleString([], tz()) : ''])];
     const url = URL.createObjectURL(new Blob([rows.map((r) => r.map(csvCell).join(',')).join('\n')], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url; a.download = `hung-up-calls-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
@@ -169,7 +170,7 @@ export default function HungUpList() {
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         {c.on_dnc ? <span className="text-xs px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">On Do Not Call</span>
-                          : isHeld(c) ? <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300" title={new Date(c.held_until!).toLocaleString()}>Not called until {when(c.held_until!)}</span>
+                          : isHeld(c) ? <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300" title={new Date(c.held_until!).toLocaleString([], tz())}>Not called until {when(c.held_until!)}</span>
                           : <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">Can be called</span>}
                         {OUTCOME_LABEL[c.outcome] && <div className="text-[11px] text-gray-500 mt-1">{OUTCOME_LABEL[c.outcome]}</div>}
                       </td>

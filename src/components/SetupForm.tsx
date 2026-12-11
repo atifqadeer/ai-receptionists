@@ -5,7 +5,7 @@ import ResponseScriptsSettings from './ResponseScriptsSettings';
 import VoipSettings, { VoipSection } from './VoipSettings';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { DEFAULT_IDENTITY, DEFAULT_BEHAVIOR, DEFAULT_KNOWLEDGE } from '../utils/agentDefaults';
-import { syncAgentSettings, getMaxCallMinutes, saveMaxCallMinutes } from '../utils/agentApi';
+import { syncAgentSettings } from '../utils/agentApi';
 
 // `section` is set when this form is shown inside the unified Settings
 // page, which draws its own tabs; the built-in tab bar is then hidden.
@@ -20,18 +20,6 @@ export default function SetupForm({ section }: { section?: string } = {}) {
   const [behavior, setBehavior] = useLocalStorage('agent-behavior', DEFAULT_BEHAVIOR);
 
   const [knowledge, setKnowledge] = useLocalStorage('agent-knowledge', DEFAULT_KNOWLEDGE);
-
-  // Max Call Duration lives in the backend (Call Rules + the Inbound line),
-  // not in this browser: read it from there and save it straight back.
-  const [maxCall, setMaxCall] = useState<{ outbound: number; inbound: number } | null>(null);
-  const [maxCallNote, setMaxCallNote] = useState('');
-  useEffect(() => { getMaxCallMinutes().then(setMaxCall); }, []);
-  const saveMaxCall = async (minutes: number) => {
-    const ok = await saveMaxCallMinutes(minutes);
-    if (ok) setMaxCall({ outbound: minutes, inbound: minutes });
-    setMaxCallNote(ok ? 'Saved for all calls' : 'Could not save: is the backend running?');
-    setTimeout(() => setMaxCallNote(''), 2500);
-  };
 
   // Saving sends the setup to the backend agent, which answers calls
   // from it. Previously this only showed the message and the backend
@@ -162,7 +150,7 @@ export default function SetupForm({ section }: { section?: string } = {}) {
         </div>
       )}
 
-      {/* Call Parameters (shown under Calling): max call duration, silence timeout, barge-in */}
+      {/* Call Parameters (shown under Calling): silence timeout, barge-in */}
       {activeTab === 'callparams' && (
         <div className="max-w-2xl">
           <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-5">
@@ -170,30 +158,10 @@ export default function SetupForm({ section }: { section?: string } = {}) {
               <i className="fa-solid fa-sliders text-violet-400"></i>
               Call Parameters
             </h3>
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-1.5">
-                Max Call Duration (minutes): {maxCall ? maxCall.outbound : '…'}
-                {maxCallNote && <span className="ml-2 text-xs text-emerald-300">{maxCallNote}</span>}
-              </label>
-              <input
-                type="range"
-                min="1"
-                max="60"
-                disabled={!maxCall}
-                value={maxCall?.outbound ?? 10}
-                onChange={(e) => maxCall && setMaxCall({ ...maxCall, outbound: parseInt(e.target.value) })}
-                onMouseUp={(e) => saveMaxCall(parseInt((e.target as HTMLInputElement).value))}
-                onTouchEnd={(e) => saveMaxCall(parseInt((e.target as HTMLInputElement).value))}
-                onKeyUp={(e) => saveMaxCall(parseInt((e.target as HTMLInputElement).value))}
-                className="w-full accent-violet-500 disabled:opacity-40"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                {maxCall
-                  ? <>The agent ends any call politely after this long. Saved instantly; the same setting as Call Rules › Max call length and Inbound › Max minutes.
-                    {maxCall.inbound !== maxCall.outbound && <span className="text-amber-300"> Incoming calls are set to {maxCall.inbound} min: move the slider to use one length for all calls.</span>}</>
-                  : 'Loading from the backend…'}
-              </p>
-            </div>
+            <p className="text-xs text-gray-400 bg-gray-800/50 border border-gray-700 rounded-lg px-3 py-2">
+              <i className="fa-solid fa-hourglass-end text-violet-400 mr-1.5"></i>
+              The longest call (all calls: job calls, dial pad and incoming) is set in Settings › GuardRails › Call Rules.
+            </p>
             <div>
               <label className="block text-sm font-medium text-gray-300 mb-1.5">
                 Silence Timeout (seconds): {behavior.silenceTimeout}

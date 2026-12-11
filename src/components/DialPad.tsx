@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { useAgentChoicesState, describe } from './AgentPicker';
-import { telephonyApi, InboundCall } from '../utils/outboundApi';
+import { telephonyApi, outboundApi, leadCampaignApi, InboundCall, OutboundCall, LeadCampaign } from '../utils/outboundApi';
 import { STATUS_LABEL, STATUS_TEXT } from '../utils/callStatus';
+import { tz, dayKey } from '../utils/time';
 
 // Make Outbound Call > start screen: a phone dial pad. "Call" makes the AI agent
 // phone the number over the SIP Account (a real call, logged below with
 // its transcript); "Test in browser" talks to the agent with your mic.
+// Script: the receptionist (default), or a lead campaign (Settings › Agent ›
+// Lead Generation): the call then runs that campaign's script and questions
+// and is logged on Outbound Job Calls as a lead of the campaign.
 
 const KEYS: Array<[string, string]> = [
   ['1', ''], ['2', 'ABC'], ['3', 'DEF'],
@@ -35,8 +39,8 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, 
 
 function when(iso: string) {
   const d = new Date(iso);
-  const today = new Date().toDateString() === d.toDateString();
-  return today ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const today = dayKey(new Date()) === dayKey(d);
+  return today ? d.toLocaleTimeString([], tz({ hour: '2-digit', minute: '2-digit' })) : d.toLocaleString([], tz({ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
 }
 
 export default function DialPad({ agentName, companyName, voice, browserReady, onBrowserCall }: {
@@ -60,6 +64,15 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
   const pickedAgent = agents?.find((a) => a.id === agentId) ?? agents?.find((a) => a.is_default);
   const caller = pickedAgent?.name || agentName;
   const [editOpening, setEditOpening] = useState(false);
+  // Script: '' = the receptionist, else a lead campaign id (only campaigns that are on).
+  const [script, setScript] = useLocalStorage('dial-script', '');
+  const [postcode, setPostcode] = useState('');
+  const [leadCampaigns, setLeadCampaigns] = useState<LeadCampaign[]>([]);
+  useEffect(() => { leadCampaignApi.get().then((v) => setLeadCampaigns(v.campaigns)).catch(() => {}); }, []);
+  const onCampaigns = leadCampaigns.filter((l) => l.enabled);
+  const campaign = onCampaigns.find((l) => l.id === script);
+  useEffect(() => { if (script && leadCampaigns.length && !campaign) setScript(''); }, [leadCampaigns]);
+  const [leadCall, setLeadCall] = useState<OutboundCall | null>(null);   // the last lead-campaign call from here
   const [calls, setCalls] = useState<InboundCall[]>([]);
   const [sip, setSip] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -80,8 +93,27 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
     }).catch(() => setSip({ ok: false, text: 'Backend not reachable (http://localhost:8000). Start it to place real calls.' }));
   }, []);
 
+  // A lead-campaign call, shown in the same live panel as a dial-pad call.
+  const leadLive = leadCall && LIVE.includes(leadCall.status) ? ({
+    id: leadCall.id, status: leadCall.status, answered_at: leadCall.answered_at || null, ended_at: null,
+    caller_number: leadCall.applicant.phone,
+    caller_name: `${leadCall.applicant.first_name || ''} ${leadCall.applicant.last_name || ''}`.trim(),
+    agent_name: leadCall.agent_name || null, agent_id: leadCall.assigned_agent_id || null, transfer: null,
+    transcript: leadCall.transcript.map((m) => ({ role: m.role === 'agent' ? 'agent' : 'caller', text: m.text, interrupted: m.interrupted })),
+  } as unknown as InboundCall) : undefined;
+  const leadWaiting = !!leadCall && leadCall.status === 'queued' && !leadCall.held_reason;
+
+  // Follow the lead call until it ends.
+  useEffect(() => {
+    if (!leadCall || !(leadLive || leadWaiting)) return;
+    const t = setInterval(() => { outboundApi.getCall(leadCall.id).then(setLeadCall).catch(() => {}); }, 1500);
+    return () => clearInterval(t);
+  }, [leadCall?.id, !!leadLive, leadWaiting]);
+
   // Recent dial-pad calls; quicker refresh while one is live.
-  const live = calls.find((c) => LIVE.includes(c.status));
+  const dialLive = calls.find((c) => LIVE.includes(c.status));
+  const live = dialLive ?? leadLive;
+  const isLead = !dialLive && !!leadLive;
   useEffect(() => {
     let alive = true;
     const poll = () => telephonyApi.dialed().then((r) => { if (alive) setCalls(r.calls); }).catch(() => {});
@@ -126,6 +158,12 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
     setBusy(true);
     setError('');
     try {
+      if (campaign) {
+        const c = await telephonyApi.dialLead(to, who, postcode, campaign.id, pickedAgent?.id || '');
+        setLeadCall(c);
+        if (c.status === 'queued' && c.held_reason) setError(`Not dialled yet: ${c.held_reason}`);
+        return;
+      }
       await telephonyApi.dial(to, who, opening.trim(), pickedAgent?.id || '');
       const r = await telephonyApi.dialed();
       setCalls(r.calls);
@@ -140,6 +178,11 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
   // backend (e.g. the ring timeout) a moment before the poll showed it.
   const hangup = () => {
     if (!live) return;
+    if (isLead) {
+      outboundApi.hangupCall(live.id).catch((e) => setError(e.message))
+        .finally(() => outboundApi.getCall(live.id).then(setLeadCall).catch(() => {}));
+      return;
+    }
     setCalls((cs) => cs.map((c) => (c.id === live.id ? { ...c, status: c.answered_at ? 'completed' : 'cancelled' } : c)));
     telephonyApi.hangup(live.id).catch(() => {}).finally(() =>
       telephonyApi.dialed().then((r) => setCalls(r.calls)).catch(() => {}));
@@ -204,8 +247,16 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Name (optional)"
-          className="w-full bg-gray-800/60 border border-gray-700/60 rounded-lg px-3 py-2 text-sm text-center text-white placeholder-gray-500 outline-none focus:border-violet-500 mb-5"
+          className={`w-full bg-gray-800/60 border border-gray-700/60 rounded-lg px-3 py-2 text-sm text-center text-white placeholder-gray-500 outline-none focus:border-violet-500 ${campaign ? 'mb-2' : 'mb-5'}`}
         />
+        {campaign && (
+          <input
+            value={postcode}
+            onChange={(e) => setPostcode(e.target.value.toUpperCase())}
+            placeholder="Postcode (optional: the agent confirms it)"
+            className="w-full bg-gray-800/60 border border-gray-700/60 rounded-lg px-3 py-2 text-sm text-center text-white placeholder-gray-500 outline-none focus:border-violet-500 mb-5"
+          />
+        )}
 
         <div className="grid grid-cols-3 gap-3 mx-auto w-full max-w-[280px]">
           {KEYS.map(([k, sub]) => (
@@ -236,10 +287,11 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
           )}
         </div>
         <p className="text-xs text-gray-500 text-center mt-3">
-          {live ? 'A call is in progress' : `${caller} calls the number and talks to whoever answers`}
+          {live ? 'A call is in progress' : campaign ? `${caller} calls with the "${campaign.name}" lead script` : `${caller} calls the number and talks to whoever answers`}
         </p>
 
         {error && <p className="mt-3 text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{error}</p>}
+        {leadWaiting && !live && <p className="mt-3 text-xs text-amber-300"><i className="fa-solid fa-spinner fa-spin mr-1.5"></i>Placing the campaign call…</p>}
         {sip && !sip.ok && <p className="mt-3 text-xs text-amber-300 bg-amber-500/5 border border-amber-500/20 rounded-lg px-3 py-2">{sip.text}</p>}
 
         <div className="mt-auto pt-5">
@@ -260,14 +312,20 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                 <i className={`fa-solid fa-phone-volume text-emerald-300 text-xl ${live.status === 'in_progress' ? '' : 'animate-pulse'}`}></i>
               </div>
               <div className="flex-1 min-w-0">
-                <p className="text-white font-semibold truncate">{live.caller_name || live.caller_number}</p>
+                <p className="text-white font-semibold truncate">{live.caller_name || live.caller_number}
+                  {isLead && leadCall && (
+                    <span className="ml-2 text-[10px] font-normal px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 align-middle">
+                      Lead: {leadCampaigns.find((l) => l.id === leadCall.lead_campaign_id)?.name || 'campaign'}
+                    </span>
+                  )}
+                </p>
                 <p className="text-xs text-gray-400">{live.caller_name ? `${live.caller_number} · ` : ''}<span className={STATUS[live.status]?.[0]}>{STATUS[live.status]?.[1]}</span>{live.status === 'in_progress' && ` · ${mmss(seconds(live))}`}</p>
               </div>
               <button onClick={hangup} className="px-4 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-sm hover:bg-red-500/20 flex items-center gap-2">
                 <i className="fa-solid fa-phone-slash"></i> Hang up
               </button>
             </div>
-            {live.status === 'in_progress' && agents ? (
+            {live.status === 'in_progress' && agents && !isLead ? (
               <div className="px-5 py-3 border-b border-gray-800 bg-gray-900/60 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs text-gray-400"><i className="fa-solid fa-right-left text-violet-300 mr-1.5"></i>Transfer to live agent</span>
@@ -381,7 +439,54 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
           </div>
         )}
 
+        {!live && leadCall && !LIVE.includes(leadCall.status) && !leadWaiting && (
+          <div className="bg-gray-900 rounded-2xl border border-sky-500/30 p-4 text-sm flex items-start gap-3">
+            <i className="fa-solid fa-bullseye text-sky-300 mt-0.5"></i>
+            <div className="flex-1 min-w-0">
+              <p className="text-white">
+                Last campaign call: {`${leadCall.applicant.first_name || ''} ${leadCall.applicant.last_name || ''}`.trim() || leadCall.applicant.phone}
+                {' · '}<span className="text-gray-300">{leadCall.outcome ? leadCall.outcome.replace(/_/g, ' ') : leadCall.status.replace(/_/g, ' ')}</span>
+              </p>
+              <p className="text-xs text-gray-500 mt-0.5">The transcript, screening answers and any follow-up are on Outbound Job Calls.</p>
+            </div>
+            <button onClick={() => setLeadCall(null)} className="text-gray-500 hover:text-gray-300" title="Dismiss"><i className="fa-solid fa-xmark"></i></button>
+          </div>
+        )}
+
         {!live && (
+          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2"><i className="fa-solid fa-scroll text-violet-400"></i> Script</h3>
+              <span className="text-xs text-gray-500">Lead campaigns: Settings › Agent › Lead Generation</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {[{ id: '', title: 'Receptionist', note: 'Greets them and answers from your knowledge base' },
+                ...onCampaigns.map((l) => ({ id: l.id, title: l.name, note: `Lead campaign · ${l.role} · ${l.questions.filter((q) => q.enabled).length} questions` }))].map((o) => {
+                const on = (campaign?.id || '') === o.id;
+                return (
+                  <button key={o.id || 'reception'} type="button" onClick={() => setScript(o.id)} aria-pressed={on}
+                    className={`p-3 rounded-xl border text-left transition-all ${on ? 'border-violet-500 bg-violet-600/15 ring-1 ring-violet-500/40' : 'border-gray-700 bg-gray-800/40 hover:border-gray-600'}`}>
+                    <p className="text-sm font-medium text-white truncate">
+                      <i className={`fa-solid ${o.id ? 'fa-bullseye' : 'fa-headset'} mr-2 ${on ? 'text-violet-300' : 'text-gray-500'}`}></i>{o.title}
+                    </p>
+                    <p className="text-xs text-gray-400 truncate mt-0.5">{o.note}</p>
+                  </button>
+                );
+              })}
+            </div>
+            {leadCampaigns.length > 0 && onCampaigns.length === 0 && (
+              <p className="text-xs text-amber-300 mt-2">All lead campaigns are switched off.</p>
+            )}
+            {campaign && (
+              <p className="text-xs text-gray-500 mt-3">
+                Opening: <span className="italic text-gray-300">“{fill(campaign.opening.replace(/\{postcode\}/g, postcode || 'your postcode'))}”</span>
+                <br />The call follows the campaign's script and questions, is logged on Outbound Job Calls, and Call Rules apply.
+              </p>
+            )}
+          </div>
+        )}
+
+        {!live && !campaign && (
           <div className="bg-gray-900 rounded-2xl border border-gray-800 p-5">
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2"><i className="fa-solid fa-comment-dots text-violet-400"></i> Opening message</h3>

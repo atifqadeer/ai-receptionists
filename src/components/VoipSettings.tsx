@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { telephonyApi, outboundApi, TelephonySettings, CrmStatus } from '../utils/outboundApi';
 import InboundSettings from './InboundSettings';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import { tz, setAppTimeZone } from '../utils/time';
 
 // Agent Setup > VoIP & Calling: the VoIP provider the agent calls
 // contacts through, and when it calls. Stored by the backend
@@ -89,6 +90,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
     const { providers, configured, missing, within_calling_hours, ...body } = s;
     const saved = await telephonyApi.save(body);
     setS(saved);
+    setAppTimeZone(saved.timezone);
     return saved;
   };
 
@@ -242,7 +244,12 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
           </div>
           <div className="col-span-2">
             <label className={label}>Time zone</label>
-            <input type="text" value={s.timezone} onChange={(e) => set({ timezone: e.target.value })} className={input} />
+            <input type="text" list="iana-timezones" value={s.timezone} placeholder="Europe/London"
+              onChange={(e) => set({ timezone: e.target.value })} className={input} />
+            <datalist id="iana-timezones">
+              {((Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? []).map((z) => <option key={z} value={z} />)}
+            </datalist>
+            <p className="text-xs text-gray-500 mt-1">Calling hours, Call Rules, the Dashboard, Analytics and every date and time shown in the app use this zone.</p>
           </div>
         </div>
         <div>
@@ -329,10 +336,10 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
           </div>
           <div className="text-xs rounded-lg bg-gray-800/40 border border-gray-700/60 px-3 py-2.5">
             {!crm?.last ? <span className="text-gray-500">Not fetched yet.</span> : crm.last.error ? (
-              <span className="text-red-300"><i className="fa-solid fa-circle-xmark mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString()} failed: {crm.last.error}</span>
+              <span className="text-red-300"><i className="fa-solid fa-circle-xmark mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString([], tz())} failed: {crm.last.error}</span>
             ) : (
               <span className="text-gray-300">
-                <i className="fa-solid fa-circle-check text-emerald-400 mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString()}:{' '}
+                <i className="fa-solid fa-circle-check text-emerald-400 mr-1.5"></i>Last refresh {new Date(crm.last.at).toLocaleString([], tz())}:{' '}
                 {crm.last.fetched} fetched, {crm.last.added} new queued, {crm.last.already_imported} already on Outbound Job Calls
                 {crm.last.already_called ? `, ${crm.last.already_called} already called` : ''}
                 {crm.last.rejected?.length ? `, ${crm.last.rejected.length} rejected (${crm.last.rejected.map((x) => x.reason).slice(0, 2).join('; ')})` : ''}
@@ -392,7 +399,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
             <span className={crm?.results.unsent ? 'text-amber-300' : 'text-gray-500'}><i className="fa-solid fa-clock-rotate-left mr-1.5"></i>{crm?.results.unsent ?? 0} waiting to resend</span>
             {crm?.results.last && (
               <span className={crm.results.last.ok ? 'text-gray-400' : 'text-red-300'}>
-                Last: {crm.results.last.name || 'call'} ({crm.results.last.outcome || crm.results.last.status}) {new Date(crm.results.last.at).toLocaleString()}
+                Last: {crm.results.last.name || 'call'} ({crm.results.last.outcome || crm.results.last.status}) {new Date(crm.results.last.at).toLocaleString([], tz())}
                 {crm.results.last.ok ? ', accepted' : `, not accepted: ${crm.results.last.error}`}
               </span>
             )}

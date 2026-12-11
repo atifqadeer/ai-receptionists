@@ -23,11 +23,18 @@ The script, as calls go:
 Placeholders: {name} the contact's first name, {agent} the agent's name,
 {company} the company name, {postcode} the postcode from the record.
 
-MySQL document "lead_campaign".
+Several lead campaigns can exist (Settings > Agent > Lead Generation shows
+each in its own accordion), each with its own script, questions and an on/off
+switch. A leads call carries `lead_campaign_id`; calls of a campaign that is
+off stay queued and are not dialled until it is switched on again.
+
+MySQL document "lead_campaign": {"campaigns": [{id, name, enabled, ...}]}.
+An older single-script document is read as one campaign.
 """
 
 import re
 import threading
+import uuid
 from typing import Optional
 
 from app.core import store
@@ -88,17 +95,67 @@ _TEXTS = ("role", "opening", "not_interested_retry", "not_interested_final", "no
           "transfer_line", "no_transfer_line")
 
 
-def get() -> dict:
-    data = store.get_doc(_DOC)
-    if not isinstance(data, dict):
-        data = {}
-    out = {k: (str(data.get(k)).strip() if data.get(k) else DEFAULTS[k]) for k in _TEXTS}
+DEFAULT_NAME = "Nurses - nursing homes"
+
+
+def _clean_campaign(data: dict, fallback_id: str = "") -> dict:
+    """One campaign with every field, defaults filled in."""
+    data = data if isinstance(data, dict) else {}
+    out = {k: (str(data.get(k)).strip()[:800] if data.get(k) else DEFAULTS[k]) for k in _TEXTS}
+    cid = re.sub(r"[^a-z0-9-]+", "", str(data.get("id") or fallback_id or "").lower())[:24] or uuid.uuid4().hex[:10]
+    out = {"id": cid, "name": str(data.get("name") or "").strip()[:80] or DEFAULT_NAME, **out}
     out["enabled"] = bool(data.get("enabled", DEFAULTS["enabled"]))
     out["not_interested_dnc"] = bool(data.get("not_interested_dnc", DEFAULTS["not_interested_dnc"]))
     qs = data.get("questions")
-    out["questions"] = [c for c in (_clean_question(q) for q in qs) if c] if isinstance(qs, list) \
+    out["questions"] = [c for c in (_clean_question(q) for q in qs[:20]) if c] if isinstance(qs, list) \
         else [dict(q) for q in DEFAULTS["questions"]]
     return out
+
+
+def campaigns() -> list:
+    """Every lead campaign, in the order shown in Settings."""
+    data = store.get_doc(_DOC)
+    if not isinstance(data, dict):
+        data = {}
+    if isinstance(data.get("campaigns"), list):
+        out, seen = [], set()
+        for c in data["campaigns"]:
+            c = _clean_campaign(c)
+            if c["id"] in seen:
+                c["id"] = uuid.uuid4().hex[:10]
+            seen.add(c["id"])
+            out.append(c)
+        return out
+    # The old single script (or nothing saved yet): one campaign.
+    return [_clean_campaign({**data, "name": data.get("name") or DEFAULT_NAME}, "default")]
+
+
+def template() -> dict:
+    """A new campaign: the default script, switched off until it is ready."""
+    return {**_clean_campaign({}, "new"), "id": "", "name": "", "enabled": False}
+
+
+def find(key: str) -> Optional[dict]:
+    """A campaign by id or (case-insensitive) name."""
+    key = str(key or "").strip().lower()
+    if not key:
+        return None
+    return next((c for c in campaigns() if c["id"] == key or c["name"].strip().lower() == key), None)
+
+
+def get(campaign_id: str = "") -> dict:
+    """One campaign: `campaign_id`, else the first one switched on, else the first."""
+    all_ = campaigns()
+    return (next((c for c in all_ if c["id"] == campaign_id), None) if campaign_id else None) \
+        or next((c for c in all_ if c["enabled"]), None) or all_[0]
+
+
+def is_on(call: dict) -> bool:
+    """False for a leads call whose campaign is switched off (it isn't dialled)."""
+    if not is_lead(call):
+        return True
+    c = next((x for x in campaigns() if x["id"] == (call or {}).get("lead_campaign_id")), None)
+    return bool(c["enabled"]) if c else any(x["enabled"] for x in campaigns())
 
 
 def _clean_question(q: dict) -> Optional[dict]:
@@ -119,13 +176,38 @@ def _clean_question(q: dict) -> Optional[dict]:
 
 
 def save(data: dict) -> dict:
-    value = {k: str(data.get(k) or "").strip()[:800] for k in _TEXTS}
-    value["enabled"] = bool(data.get("enabled", True))
-    value["not_interested_dnc"] = bool(data.get("not_interested_dnc"))
-    value["questions"] = [c for c in (_clean_question(q) for q in (data.get("questions") or [])[:20]) if c]
+    """Save every campaign: {"campaigns": [...]}. At least one is kept."""
+    items = data.get("campaigns") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        items = [data]
+    cleaned, seen = [], set()
+    for c in items[:50]:
+        c = _clean_campaign(c)
+        if c["id"] in seen:
+            c["id"] = uuid.uuid4().hex[:10]
+        seen.add(c["id"])
+        cleaned.append(c)
+    if not cleaned:
+        cleaned = [_clean_campaign({}, "default")]
     with _lock:
-        store.put_doc(_DOC, value)
-    return get()
+        store.put_doc(_DOC, {"campaigns": cleaned})
+    return listing()
+
+
+def set_enabled(campaign_id: str, enabled: bool) -> dict:
+    """The on/off switch of one campaign, saved straight away."""
+    with _lock:
+        all_ = campaigns()
+        hit = next((c for c in all_ if c["id"] == campaign_id), None)
+        if not hit:
+            raise KeyError(campaign_id)
+        hit["enabled"] = bool(enabled)
+        store.put_doc(_DOC, {"campaigns": all_})
+    return listing()
+
+
+def listing() -> dict:
+    return {"campaigns": campaigns(), "template": template()}
 
 
 def is_lead(call: dict) -> bool:
@@ -146,7 +228,7 @@ def fill(text: str, call: dict, agent: str = "", company: str = "") -> str:
 
 def role(call: dict, agent: str = "", company: str = "") -> dict:
     """The questions as a screening role (screening.Screener), filled in for this call."""
-    s = get()
+    s = get((call or {}).get("lead_campaign_id") or "")
     qs = [{**q, "ask": fill(q["ask"], call, agent, company), "fail_line": fill(q.get("fail_line", ""), call, agent, company)}
           for q in s["questions"] if q.get("enabled", True)]
     return {"id": "leads", "name": "Leads", "enabled": True, "match": "", "questions": qs}
@@ -202,7 +284,7 @@ def why_not_nursing_homes(text: str) -> Optional[str]:
 
 def voice_prompt_rules(call: dict, agent: str, company: str, transfer: Optional[bool]) -> str:
     """The script for the Deepgram Voice Agent's LLM on a leads call."""
-    s = get()
+    s = get((call or {}).get("lead_campaign_id") or "")
     f = lambda t: fill(t, call, agent, company)
     qs = role(call, agent, company)["questions"]
     lines = []
@@ -214,7 +296,7 @@ def voice_prompt_rules(call: dict, agent: str, company: str, transfer: Optional[
                 extra = (f" If the answer doesn't meet it ({q.get('need')}), record_screening_answer tells you to say: "
                          f"\"{q['fail_line']}\"")
             else:
-                extra = f" If the answer is no, record_screening_answer tells you how to end the call."
+                extra = f" If the answer is no, record_screening_answer tells you what to say (explain the requirements and answer their questions before ending the call)."
         lines.append(f'  - id {q["id"]} ({kind}): "{q["ask"]}"{extra}')
     end = s["transfer_line"] if transfer else s["no_transfer_line"]
     return f"""

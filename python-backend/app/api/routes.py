@@ -4,7 +4,7 @@ API Routes - All endpoint definitions for the AI Receptionist Hub
 
 import asyncio
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from xml.sax.saxutils import escape
 from typing import Optional, List
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Request, UploadFile, File
@@ -266,7 +266,7 @@ async def websocket_call(websocket: WebSocket, call_id: str):
                         "confidence": response.confidence,
                     },
                     "call_id": call_id,
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).isoformat()
                 })
             
             elif msg_type == "audio":
@@ -275,7 +275,7 @@ async def websocket_call(websocket: WebSocket, call_id: str):
                     "type": "status",
                     "data": {"message": "Audio received, processing..."},
                     "call_id": call_id,
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).isoformat()
                 })
             
             elif msg_type == "end_call":
@@ -286,7 +286,7 @@ async def websocket_call(websocket: WebSocket, call_id: str):
                     "type": "status",
                     "data": {"message": "Call ended"},
                     "call_id": call_id,
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).isoformat()
                 })
                 break
                 

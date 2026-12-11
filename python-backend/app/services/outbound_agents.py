@@ -32,7 +32,7 @@ MySQL documents: "outbound_agents" (the setup), "outbound_agent_counts"
 import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -452,10 +452,124 @@ def transfer_plan(request: dict, call_agent: Optional[dict]) -> tuple:
     raise ValueError("Choose an extension or type a number to transfer to.")
 
 
+# ---- office hours (when the live agents take calls) ----
+
+_DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def office_hours(agent: Optional[dict] = None) -> dict:
+    """When a colleague can call back: the days and hours of the agent's
+    live-agent extensions that are on (no agent given: all agents'), from
+    the earliest start to the latest finish. None set up: the company
+    calling hours (Settings > Calling)."""
+    def on(agents: list) -> list:
+        return [e for a in agents for e in (a or {}).get("extensions", []) if e.get("enabled", True) and e.get("days")]
+    exts = (on([agent]) if agent else []) or on(get()["agents"])
+    if not exts:
+        w = _company_window()
+        return {"days": sorted(set(w["days"])) or [0, 1, 2, 3, 4], "start": w["hours_start"], "end": w["hours_end"]}
+    return {"days": sorted({d for e in exts for d in e["days"]}),
+            "start": min(e["hours_start"] for e in exts), "end": max(e["hours_end"] for e in exts)}
+
+
+def _say_clock(hm: str) -> str:
+    """"09:00" -> "9 am", "17:30" -> "5:30 pm", "12:00" -> "12 noon"."""
+    h, m = (int(x) for x in hm.split(":"))
+    if (h, m) == (12, 0):
+        return "12 noon"
+    if (h, m) in ((0, 0), (23, 59)):
+        return "midnight"
+    ampm = "am" if h < 12 else "pm"
+    h = h % 12 or 12
+    return f"{h} {ampm}" if m == 0 else f"{h}:{m:02d} {ampm}"
+
+
+def _say_days(days: list) -> str:
+    days = sorted(set(days))
+    if days == list(range(7)):
+        return "every day"
+    if len(days) > 2 and days == list(range(days[0], days[-1] + 1)):
+        return f"{_DAY_NAMES[days[0]]} to {_DAY_NAMES[days[-1]]}"
+    names = [_DAY_NAMES[d] for d in days]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def office_hours_text(agent: Optional[dict] = None) -> str:
+    """The office hours as the agent says them: "Monday to Friday, 9 am to 5:30 pm"."""
+    h = office_hours(agent)
+    if h["start"] == "00:00" and h["end"] >= "23:59":
+        return _say_days(h["days"]) + ", at any time"
+    return f"{_say_days(h['days'])}, {_say_clock(h['start'])} to {_say_clock(h['end'])}"
+
+
+def in_office_hours(at: datetime, agent: Optional[dict] = None) -> bool:
+    h = office_hours(agent)
+    local = at.astimezone(_tz())
+    return local.weekday() in h["days"] and h["start"] <= local.strftime("%H:%M") < h["end"]
+
+
+def next_office_time(agent: Optional[dict] = None, after: Optional[datetime] = None) -> datetime:
+    """The first moment at or after `after` (default: now) inside office
+    hours, in UTC."""
+    h = office_hours(agent)
+    tz = _tz()
+    t = (after or datetime.now(timezone.utc)).astimezone(tz)
+    sh, sm = (int(x) for x in h["start"].split(":"))
+    for i in range(8):
+        day = t + timedelta(days=i)
+        if day.weekday() not in h["days"]:
+            continue
+        opens = day.replace(hour=sh, minute=sm, second=0, microsecond=0)
+        if i == 0 and in_office_hours(t, agent):
+            return t.astimezone(timezone.utc)
+        if opens >= t:
+            return opens.astimezone(timezone.utc)
+    return t.astimezone(timezone.utc)
+
+
+def callback_time(when: str = "", agent: Optional[dict] = None) -> tuple:
+    """(due, moved): when to call back for what they said (`when`; nothing
+    or "office hours": as soon as a colleague may be free), kept inside
+    office hours. `moved`: the time they asked for was outside them."""
+    from app.services import call_rules
+    w = (when or "").strip().lower()
+    if not w or w in ("office hours", "any time", "anytime", "asap", "as soon as possible"):
+        soon = datetime.now(timezone.utc) + timedelta(minutes=30)
+        soon = soon.replace(second=0, microsecond=0) + timedelta(minutes=-soon.minute % 15)   # a round time
+        return next_office_time(agent, soon), False
+    at = call_rules.callback_at(when)
+    if in_office_hours(at, agent):
+        return at, False
+    return next_office_time(agent, at), True
+
+
+def say_when(at: datetime) -> str:
+    """A time as the agent says it: "today at 3 pm", "tomorrow at 9:30 am",
+    "Monday the 14th at 10 am"."""
+    local = at.astimezone(_tz())
+    today = _now_local().date()
+    clock = _say_clock(local.strftime("%H:%M"))
+    if local.date() == today:
+        return f"today at {clock}"
+    if local.date() == today + timedelta(days=1):
+        return f"tomorrow at {clock}"
+    n = local.day
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{_DAY_NAMES[local.weekday()]} the {n}{suffix} at {clock}"
+
+
 # ---- the callback offer (all live agents busy) ----
 
 CALLBACK_OFFER = ("I'm sorry, none of my colleagues can take your call right now. Would you like one of them to "
                   "call you back, and if so, when would suit you? Or you can leave a message for them.")
+
+
+def callback_offer(agent: Optional[dict] = None) -> str:
+    """CALLBACK_OFFER with the office hours: what the agent says when nobody
+    can take the call."""
+    return ("I'm sorry, none of my colleagues is free to take your call right now. Our office hours are "
+            f"{office_hours_text(agent)}. Would you like one of them to call you back during those hours? "
+            "Or you can leave a message for them.")
 
 _YES = re.compile(r"\b(yes|yeah|yep|yup|sure|ok(ay)?|please|go on|that'?d be (great|good|fine)|sounds good|"
                   r"call me|ring me|fine|of course|definitely)\b")
@@ -484,9 +598,16 @@ def callback_reply(text: str) -> tuple:
     return "unclear", ""
 
 
-def callback_confirm(when: str) -> str:
-    return (f"Lovely. I've booked a call back for {when}, and one of my colleagues will ring you then." if when else
-            "Lovely. One of my colleagues will call you back as soon as one is free, during office hours.")
+def callback_confirm(when: str, agent: Optional[dict] = None) -> str:
+    """The confirmation, with the time it is booked for (kept inside office hours)."""
+    try:
+        due, moved = callback_time(when, agent)
+    except Exception:
+        return (f"Lovely. I've booked a call back for {when}, and one of my colleagues will ring you then." if when
+                else "Lovely. One of my colleagues will call you back as soon as one is free, during office hours.")
+    first = (f"That time is outside our office hours, which are {office_hours_text(agent)}, so " if moved else
+             "Lovely. ")
+    return first + f"I've booked a call back for {say_when(due)}, and one of my colleagues will ring you then."
 
 
 MESSAGE_PROMPT = "Of course. Please go ahead with your message, and I'll pass it on to the team."

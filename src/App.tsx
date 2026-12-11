@@ -13,6 +13,8 @@ import HungUpList from './components/HungUpList';
 import FollowUpsList from './components/FollowUpsList';
 import ReferralsList from './components/ReferralsList';
 import { API_BASE } from './utils/agentApi';
+import { telephonyApi } from './utils/outboundApi';
+import { appTimeZone, setAppTimeZone } from './utils/time';
 import { AuthUser, signOut } from './utils/auth';
 import { TourProvider, useTour } from './tour/TourProvider';
 
@@ -72,6 +74,15 @@ function App({ user }: { user: AuthUser }) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [downloading, setDownloading] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState(false);
+
+  // Every date and time on screen uses the time zone set in Settings ›
+  // Calling › Outbound Calling (default Europe/London), not the PC's own.
+  const [, setTimeZone] = useState(appTimeZone());
+  useEffect(() => {
+    telephonyApi.get()
+      .then((t) => { setAppTimeZone(t.timezone); setTimeZone(appTimeZone()); })
+      .catch(() => { /* backend down: keep the last known zone */ });
+  }, []);
 
   // Unread website chat messages, for the pulsing dot on "Chat" in the menu.
   const [chatUnread, setChatUnread] = useState(0);

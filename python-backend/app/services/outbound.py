@@ -201,23 +201,36 @@ def _who(rec: dict) -> dict:
 
 
 def _campaign(rec: dict, default: str = "") -> str:
-    """"applicants" or "leads": the record's Campaign column, else `default`."""
+    """"applicants" or "leads": the record's Campaign column, else `default`.
+    A lead campaign's name in the Campaign column also means "leads"."""
     v = str(rec.get("campaign") or default or "").strip().lower()
-    return "leads" if v.startswith("lead") or v in ("headhunt", "headhunting", "cold") else "applicants"
+    if v.startswith("lead") or v in ("headhunt", "headhunting", "cold") or lead_campaign.find(v):
+        return "leads"
+    return "applicants"
 
 
-async def add_records(records: list, source: str, campaign: str = "") -> dict:
+def _lead_campaign_id(rec: dict, default_id: str = "") -> str:
+    """Which lead campaign a leads record belongs to: the campaign named in its
+    Campaign column, else `default_id` (picked on upload), else the first one on."""
+    named = lead_campaign.find(str(rec.get("campaign") or ""))
+    return (named or lead_campaign.get(default_id))["id"]
+
+
+async def add_records(records: list, source: str, campaign: str = "", lead_campaign_id: str = "",
+                      ignore_recall: bool = False) -> dict:
     """Queue a call per record. Records without a valid phone number or a
     job title are rejected; a record already queued (same applicant and
     job, or same phone and job title) is skipped. campaign: "applicants"
     (default) or "leads" (lead_campaign.py) for records without a Campaign
-    column; a leads record without a job title gets the campaign's role."""
+    column; a leads record without a job title gets the campaign's role.
+    lead_campaign_id: the lead campaign for leads rows that don't name one.
+    ignore_recall: a number dialled by hand (Make Outbound Call): Call Rules'
+    "Same contact fetched again" is for CRM / CSV imports, so it doesn't apply."""
     settings = telephony.load_settings()
-    lead_role = ""
-    if any(_campaign(r, campaign) == "leads" for r in records):
-        lead_role = lead_campaign.get()["role"]
-    records = [{**r, "campaign": _campaign(r, campaign)} for r in records]
-    records = [{**r, "job_title": r.get("job_title") or (lead_role if r["campaign"] == "leads" else "")} for r in records]
+    records = [{**r, "lead_campaign_id": _lead_campaign_id(r, lead_campaign_id) if _campaign(r, campaign) == "leads" else "",
+                "campaign": _campaign(r, campaign)} for r in records]
+    records = [{**r, "job_title": r.get("job_title") or (lead_campaign.get(r["lead_campaign_id"])["role"]
+                                                         if r["campaign"] == "leads" else "")} for r in records]
     added, skipped, rejected = [], [], []
     batch = f"{source}|{_now()}"
     async with _lock:
@@ -237,7 +250,7 @@ async def add_records(records: list, source: str, campaign: str = "") -> dict:
                 rejected.append({"row": i, "reason": "on the Do Not Call list",
                                  "name": f"{rec.get('first_name', '')} {rec.get('last_name', '')}".strip()})
                 continue
-            called = call_rules.called_before(call_rules.contact_keys(rec, rec, phone))
+            called = None if ignore_recall else call_rules.called_before(call_rules.contact_keys(rec, rec, phone))
             if called:
                 skipped.append({"row": i, "reason": "already called", "at": called,
                                 "name": f"{rec.get('first_name', '')} {rec.get('last_name', '')}".strip(),
@@ -260,6 +273,7 @@ async def add_records(records: list, source: str, campaign: str = "") -> dict:
                 "source": source,
                 "batch": batch,
                 "campaign": rec["campaign"],
+                "lead_campaign_id": rec["lead_campaign_id"] or None,
                 "applicant": {k: rec.get(k, "") for k in _APPLICANT_FIELDS if k != "phone"}
                 | {"phone": phone, "phone_original": str(rec.get("phone", "")).strip()},
                 "job": {k: rec.get(k, "") for k in FIELDS if k not in _APPLICANT_FIELDS and k != "campaign"},
@@ -784,7 +798,7 @@ class CallConversation:
         # Settings > Agent > Scripts > Screening questions for this job's role:
         # asked once they're interested; only a pass goes to a live agent.
         # Leads campaign (lead_campaign.py): the headhunting script and its own questions.
-        self.lead = lead_campaign.get() if lead_campaign.is_lead(call) else None
+        self.lead = lead_campaign.get(call.get("lead_campaign_id") or "") if lead_campaign.is_lead(call) else None
         role = lead_campaign.role(call, agent_name, company) if self.lead else screening.role_for(self.job)
         self.screener = screening.Screener(self.state, role) if role and role.get("questions") else None
 
@@ -897,13 +911,14 @@ RULES:
             self._lead_follow_up(str(args.get("answer") or ""))
             return (f'Say: "{sc.st.get("follow_up_line") or screening.REVIEW_LINE}" Then call end_call with outcome '
                     "interested.")
-        if r["verdict"] == "failed" and sc.failed_line():
-            self.call["outcome"] = "not_interested" if self.lead else "not_qualified"
-            return f'Say: "{sc.failed_line()}" Then call end_call with outcome {self.call["outcome"]}.'
         if r["verdict"] == "failed":
-            self.call["outcome"] = "not_qualified"
-            return ("They don't meet this role's requirements. Call end_call with outcome not_qualified, then say: "
-                    f'"{screening.failed_line(sc.failed_need(), name)}"')
+            self.call["outcome"] = "not_interested" if self.lead else "not_qualified"
+            need = sc.failed_need()
+            return ("They don't meet this role's requirements, but DON'T end the call yet. Say: "
+                    f'"{screening.failed_info_line(need, sc.requirements(), sc.failed_line())}" '
+                    "Then answer their questions about the requirements and the role (don't offer to put them "
+                    "through or book a callback for this role). Only when they have no more questions, say: "
+                    f'"{screening.failed_goodbye(need, name)}" and call end_call with outcome {self.call["outcome"]}.')
         if r["verdict"] == "review":
             self.book_transfer_callback("a screening answer was unclear: a recruiter checks it", said=str(args.get("answer") or ""))
             return (f'Say: "{screening.REVIEW_LINE}" Ask if they have any other questions, then call end_call with '
@@ -1125,6 +1140,8 @@ RULES:
             return self._callback_offer(text, follow)
         if self.screener and self.screener.started and not self.screener.verdict:
             return self._screen_turn(text)
+        if st.get("not_qualified"):
+            return self._not_qualified_turn(text)
 
         if not text:
             st["silence"] = st.get("silence", 0) + 1
@@ -1197,6 +1214,9 @@ RULES:
             said = call_scripts.get()["interested"] + " Is there anything you'd like to know about the role?"
             return self._finish(said, follow, "decision")
         decided = self.call.get("outcome") == "interested"
+        decision = call_intents.detect(text, allow_voicemail=False)
+        if decision in ("do_not_call", "abusive"):
+            return self._decision(text, follow) or (bye, True, "decision")
         if not question and ("goodbye" in intents or (decided and ("thanks" in intents or "all_clear" in intents)) or
                              (decided and re.fullmatch(r"\W*(no|nope|nah|no thanks?)\W*", text.lower()))):
             name = self.call["applicant"].get("first_name") or ""
@@ -1227,6 +1247,51 @@ RULES:
         if question or len(_words(text)) > 3:
             return self._finish(self._refuse(follow), follow, "off_topic")
         return self._finish("Sorry, I didn't quite get that. " + follow, follow, "response")
+
+    _NQ_MAX_TURNS = 6
+
+    def _not_qualified_turn(self, text: str) -> tuple:
+        """After a failed screening: answer questions about the requirements
+        and the role, then say goodbye when they have none left."""
+        st, sc = self.state, self.screener
+        nq = st["not_qualified"]
+        nq["turns"] += 1
+        need = sc.failed_need() if sc else ""
+        name = self.call["applicant"].get("first_name") or ""
+        bye = screening.failed_goodbye(need, name)
+        follow = "Is there anything else you'd like to know about the requirements?"
+        if not text:
+            nq["silence"] = nq.get("silence", 0) + 1
+            if nq["silence"] >= 2:
+                return bye, True, "silence"
+            return "Sorry, I didn't catch that. " + follow, False, "silence"
+        nq["silence"] = 0
+        intents = _classify(text)
+        question = is_question(text)
+        low = text.lower()
+        if not question and ("goodbye" in intents or "all_clear" in intents or "thanks" in intents
+                             or re.fullmatch(r"\W*(no|nope|nah|no thanks?|ok(ay)?|alright|fine)\W*", low)
+                             or decision in ("end_call", "not_interested")):
+            return bye, True, "response"
+        if nq["turns"] > self._NQ_MAX_TURNS:
+            return "Our recruiter can go through anything else with you. " + bye, True, "response"
+        answers = []
+        if sc and ({"qualifications", "experience"} & set(intents)
+                   or re.search(r"\b(requirement|require|need|criteria|eligib|qualif)\w*", low)):
+            answers.append(screening.requirements_line(sc.requirements()))
+        answers += [a for a in (self._job_answer(i) for i in intents if i not in ("interested", "goodbye", "all_clear", "thanks")) if a]
+        if re.search(r"\b(apply|reapply|get (back )?in touch|contact you|other (jobs?|roles?|positions?))\b", low):
+            answers.append(f"Yes, once you have {need or 'what the role needs'}, please get in touch and we'll be "
+                           f"happy to look at your application again. Our recruiters also keep your details for "
+                           f"other suitable roles.")
+        said = " ".join(dict.fromkeys(a for a in answers if a))
+        if not said:
+            said = self._role_safe(self.knowledge.search(text, self.job.get("job_title")) if self.knowledge else None) or ""
+        if not said and (question or len(_words(text)) > 3):
+            said = self._thought(text) or ""
+        if not said:
+            said = "That's a good question. Our recruiter can go through that with you."
+        return f"{said} {follow}", False, "question"
 
     def _decision(self, text: str, follow: str) -> Optional[tuple]:
         """The applicant's decision (see call_intents): don't call again,
@@ -1347,12 +1412,11 @@ RULES:
         if r["verdict"] == "follow_up":
             self._lead_follow_up(text)
             return (sc.st.get("follow_up_line") or screening.REVIEW_LINE) + " Goodbye.", True, "decision"
-        if r["verdict"] == "failed" and sc.failed_line():
-            self.call["outcome"] = "not_interested" if self.lead else "not_qualified"
-            return sc.failed_line(), True, "decision"
         if r["verdict"] == "failed":
-            self.call["outcome"] = "not_qualified"
-            return screening.failed_line(sc.failed_need(), name), True, "decision"
+            # Not qualified: explain the requirements and take their questions before saying goodbye.
+            self.call["outcome"] = "not_interested" if self.lead else "not_qualified"
+            self.state["not_qualified"] = {"turns": 0}
+            return screening.failed_info_line(sc.failed_need(), sc.requirements(), sc.failed_line()), False, "decision"
         if r["verdict"] == "review":
             self.book_transfer_callback("a screening answer was unclear: a recruiter checks it", said=text)
             return (screening.REVIEW_LINE + " Is there anything else you'd like to know about the role?"), False, "screening"
@@ -1364,7 +1428,7 @@ RULES:
                 return self._lf(self.lead["transfer_line"]), True, "decision"
             if ready is False:
                 self.state["callback_offer"] = "ask"
-                return ("Thank you for providing all that information. " + outbound_agents.CALLBACK_OFFER), False, "decision"
+                return ("Thank you for providing all that information. " + outbound_agents.callback_offer(self._agent())), False, "decision"
             return self._lf(self.lead["no_transfer_line"]) + " Is there anything else you'd like to know?", False, "decision"
         if ready:
             self.call["transfer"] = {"status": "requested"}
@@ -1372,7 +1436,7 @@ RULES:
                     "to one of my colleagues now, who can take you through the next steps. Please hold the line."), True, "decision"
         if ready is False:
             self.state["callback_offer"] = "ask"
-            return ("Thank you, that's everything I need. " + outbound_agents.CALLBACK_OFFER), False, "decision"
+            return ("Thank you, that's everything I need. " + outbound_agents.callback_offer(self._agent())), False, "decision"
         return ("Thank you, that's everything I need. A recruiter from our team will contact you shortly to arrange the "
                 "next steps. Is there anything else you'd like to know about the role?"), False, "decision"
 
@@ -1457,7 +1521,7 @@ RULES:
                     "colleagues now, who can take you through the next steps. Please hold the line."), True, "decision"
         # Every live agent is busy, full or closed: offer a callback.
         self.state["callback_offer"] = "ask"
-        return ("Wonderful, I've noted that you're interested. " + outbound_agents.CALLBACK_OFFER), False, "decision"
+        return ("Wonderful, I've noted that you're interested. " + outbound_agents.callback_offer(self._agent())), False, "decision"
 
     _BUSY_WHY = "no live agent was free (all busy, full or outside office hours)"
 
@@ -1474,7 +1538,7 @@ RULES:
             self.book_transfer_callback(self._BUSY_WHY, declined=True, said=text)
             return self._finish("No problem at all. " + follow, follow, "decision")
         self.book_transfer_callback(self._BUSY_WHY, when=when, said=text)
-        return self._finish(outbound_agents.callback_confirm(when) + " " + follow, follow, "decision")
+        return self._finish(outbound_agents.callback_confirm(when, self._agent()) + " " + follow, follow, "decision")
 
     def voicemail_line(self) -> str:
         """The message left on an answering machine (Settings > Agent > Voicemail)."""
@@ -1483,7 +1547,7 @@ RULES:
                                                  _clean(self.job.get("job_title") or ""))
 
     def book_transfer_callback(self, why: str, when: str = "", declined: bool = False, said: str = "",
-                               note: str = "") -> None:
+                               note: str = "", due_at: str = "") -> None:
         """An interested applicant who couldn't be transferred: a callback
         on the Follow-ups page for the team, at the time they asked for
         (office hours when they gave none). `declined`: they didn't want a
@@ -1495,11 +1559,18 @@ RULES:
         when = (when or "").strip()
         if when.lower() in ("office hours", "any time", "anytime"):
             when = ""
-        self.call["transfer"] = {"status": "callback", "reason": why, "when": when or "office hours", "at": _now()}
+        # Called back inside office hours (the live agents' hours).
+        try:
+            due = (datetime.fromisoformat(due_at) if due_at else
+                   outbound_agents.callback_time(when, self._agent())[0])
+        except Exception:
+            due = None
+        self.call["transfer"] = {"status": "callback", "reason": why, "when": when or "office hours", "at": _now(),
+                                 "due_at": due.isoformat() if due else ""}
         try:
             follow_ups.add("callback", "job call", phone=a.get("phone", ""), email=a.get("email", "") or "",
                            name=" ".join(x for x in (a.get("first_name"), a.get("last_name")) if x),
-                           when=when or "office hours", said=said, ref=self.call.get("id", ""),
+                           when=when or "office hours", due_at=due, said=said, ref=self.call.get("id", ""),
                            job=_clean(self.job.get("job_title") or ""),
                            note=(f"{note}. " if note else "") + f"Call back: {why}. Agent: {self.agent_name}.")
         except Exception as e:
@@ -1601,6 +1672,10 @@ async def dial(call_id: str) -> dict:
         logger.warning(f"Outbound call {call_id}: {never}")
         return await update_call(call_id, status="failed", outcome="blocked_number", error=never,
                                  dial_requested=False, next_attempt_at=None, result_sent=None)
+    if not lead_campaign.is_on(call):   # its lead campaign is switched off: stays queued
+        why = "lead campaign is switched off (Settings › Agent › Lead Generation)"
+        logger.info(f"Outbound call {call_id}: {why}")
+        return await update_call(call_id, status="queued", dial_requested=False, held_reason=why)
     blocked = call_rules.check(call["applicant"]["phone"])
     if blocked:                 # Call Rules: wait (hang-up, not interested, daily limit)
         until, why = blocked
@@ -1655,8 +1730,10 @@ async def dialer_pass() -> None:
     now = datetime.now(timezone.utc)
     auto_ok = settings.get("call_mode") == "auto" and telephony.within_calling_hours(settings)
     in_hours = telephony.within_calling_hours(settings)
+    # A lead campaign switched off (Settings › Agent › Lead Generation): its calls wait.
     due = [c for c in calls if c["status"] == "queued" and _due(c, now)
-           and (c.get("dial_requested") or auto_ok or (c.get("scheduled_callback") and in_hours))]
+           and (c.get("dial_requested") or auto_ok or (c.get("scheduled_callback") and in_hours))
+           and lead_campaign.is_on(c)]
     due.sort(key=lambda c: (not c.get("dial_requested"), c.get("created_at", "")))
     for c in due[:room]:
         await dial(c["id"])
@@ -1887,6 +1964,12 @@ async def send_result(call: dict, attempt_status: Optional[str] = None) -> bool:
         return False
     result_status = attempt_status or call.get("result_status") or call["status"]
     url = (telephony.load_settings().get("result_webhook_url") or "").strip()
+    if url and not _int_id((call.get("applicant") or {}).get("applicant_id")) \
+            and not _int_id((call.get("job") or {}).get("job_id")):
+        # Not one of the portal's applicants (a lead dialled from Make Outbound
+        # Call, a CSV lead): the portal can't take it, so it isn't sent.
+        await update_call(call["id"], result_status=result_status, result_sent="not_for_portal")
+        return False
     if url:
         # Marked as waiting to send *before* the request: if the send is cut
         # off (backend restart, crash), the dialer loop's resend still finds it.

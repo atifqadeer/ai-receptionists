@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { tz } from '../utils/time';
 
 export default function DiagnosticTool() {
   const [diagnostics, setDiagnostics] = useState({
@@ -13,7 +14,7 @@ export default function DiagnosticTool() {
   const [isRunning, setIsRunning] = useState(false);
 
   const addLog = (message: string, type: 'info' | 'success' | 'error' = 'info') => {
-    const timestamp = new Date().toLocaleTimeString();
+    const timestamp = new Date().toLocaleTimeString([], tz());
     setLogs(prev => [...prev, `[${timestamp}] [${type.toUpperCase()}] ${message}`]);
   };
 

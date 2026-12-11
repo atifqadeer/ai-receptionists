@@ -516,6 +516,26 @@ export default function LiveVoiceSettings({ agentName, companyName }: { agentNam
             <span className="flex justify-between text-[10px] text-gray-600"><span>Quick</span><span>Relaxed</span></span>
           </label>
         </div>
+        <div className="text-xs text-gray-400">
+          <span className="block mb-2">Natural fillers <span className="text-gray-500">(“um”, “so”, “well”, “let me see” between the agent's words)</span></span>
+          <div className="grid grid-cols-3 gap-2">
+            {([['off', 'Off', 'Says its lines as written'], ['light', 'Light', 'About one reply in four'],
+               ['natural', 'Natural', 'About one reply in two']] as const).map(([id, label, desc]) => {
+              const on = (settings.fillers || 'light') === id;
+              return (
+                <button key={id} type="button" onClick={() => { setSettings({ ...settings, fillers: id }); save({ fillers: id }, `Natural fillers: ${label}`); }}
+                  className={`text-left p-2.5 rounded-lg border ${on ? 'border-violet-500 bg-violet-600/10 text-white' : 'border-gray-700 text-gray-400 hover:border-gray-600'}`}>
+                  <i className={`fa-solid ${on ? 'fa-circle-dot text-violet-400' : 'fa-circle text-gray-600'} mr-1.5`}></i>{label}
+                  <span className="block text-[11px] text-gray-500 mt-0.5">{desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <p className="text-xs text-gray-500 leading-relaxed">
+          Fillers are never added to the opening, goodbyes, numbers, names or phone numbers, and the transcript keeps the
+          agent's words as written. They apply on phone calls (the built-in agent and the Deepgram Voice Agent).
+        </p>
         <p className="text-xs text-gray-500 leading-relaxed">
           The speed applies to every voice (Deepgram, Cartesia, ElevenLabs, Twilio/Vonage and the Windows voice). The pause is
           how long the caller must be quiet before the agent answers: longer means fewer interruptions when callers stop to think.

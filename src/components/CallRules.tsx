@@ -145,7 +145,7 @@ export default function CallRules() {
         </Rule>
 
         <Rule icon="fa-user-check" title="Same contact fetched again"
-          desc="When your portal or a CSV sends a contact (for the same job) that the agent has already called. Remembered even if you remove the row from Outbound Job Calls.">
+          desc="When your portal or a CSV sends a contact (for the same job) that the agent has already called: shown as “already called” on Outbound Job Calls. Remembered even if you remove the row. Numbers you dial yourself on Make Outbound Call aren't affected; the limits below still apply to them.">
           <select value={form.recall_after_days} onChange={(e) => set({ recall_after_days: Number(e.target.value) })}
             className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:border-violet-500 outline-none">
             <option value={0}>Never call again</option>
@@ -168,9 +168,9 @@ export default function CallRules() {
           desc="Stops a number being rung again straight after a call, even with Call now. 0 = no gap.">
           at least <input type="number" min={0} max={1440} value={form.min_minutes_between_calls} onChange={num('min_minutes_between_calls')} className={input} /> min
         </Rule>
-        <Rule icon="fa-hourglass-end" title="Longest job call"
-          desc="The agent says goodbye politely when a job call reaches this length. Dial-pad and inbound calls use the limit in Settings › Calling.">
-          up to <input type="number" min={1} max={60} value={form.max_call_minutes} onChange={num('max_call_minutes')} className={input} /> min
+        <Rule icon="fa-hourglass-end" title="Longest call"
+          desc="The agent says goodbye politely when a call reaches this length. The one call-length limit for every call: job calls, the dial pad and incoming calls.">
+          up to <input type="number" min={1} max={120} value={form.max_call_minutes} onChange={num('max_call_minutes')} className={input} /> min
         </Rule>
 
         <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 pt-2">Safe hours (the contact's local time)</p>

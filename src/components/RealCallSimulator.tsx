@@ -4,6 +4,7 @@ import { DEFAULT_IDENTITY, DEFAULT_BEHAVIOR, DEFAULT_KNOWLEDGE } from '../utils/
 import { syncAgentSettings, startAgentCall, askAgent, endAgentCall } from '../utils/agentApi';
 import DialPad from './DialPad';
 import { voiceApi } from '../utils/voiceApi';
+import { tz } from '../utils/time';
 
 interface CallMessage {
   id: number;
@@ -362,7 +363,7 @@ export default function RealCallSimulator() {
   // Handle caller speech
   const handleCallerSpeech = useCallback(async (text: string) => {
     const heardAt = Date.now();
-    const now = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const now = new Date().toLocaleTimeString('en-US', tz({ hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     
     setMessages(prev => [...prev, {
       id: Date.now(),
@@ -394,7 +395,7 @@ export default function RealCallSimulator() {
       id: Date.now() + 1,
       sender: 'agent',
       text: response,
-      timestamp: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      timestamp: new Date().toLocaleTimeString('en-US', tz({ hour: '2-digit', minute: '2-digit', second: '2-digit' })),
       intent: intent,
     }]);
 
@@ -658,7 +659,7 @@ export default function RealCallSimulator() {
     setCallStatus('active');
     callStatusRef.current = 'active';
 
-    const now = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const now = new Date().toLocaleTimeString('en-US', tz({ hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     setMessages([{
       id: 1,
       sender: 'system',
@@ -683,7 +684,7 @@ export default function RealCallSimulator() {
       id: 2,
       sender: 'agent',
       text: behavior.greeting,
-      timestamp: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      timestamp: new Date().toLocaleTimeString('en-US', tz({ hour: '2-digit', minute: '2-digit', second: '2-digit' })),
     }]);
 
     await speakText(behavior.greeting);
@@ -714,7 +715,7 @@ export default function RealCallSimulator() {
         id: Date.now(),
         sender: 'agent',
         text: behavior.farewell,
-        timestamp: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        timestamp: new Date().toLocaleTimeString('en-US', tz({ hour: '2-digit', minute: '2-digit', second: '2-digit' })),
       }]);
     }
     
@@ -725,7 +726,7 @@ export default function RealCallSimulator() {
       id: Date.now() + 1,
       sender: 'system',
       text: `Call ended - Duration: ${formatDuration(callDuration)}`,
-      timestamp: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      timestamp: new Date().toLocaleTimeString('en-US', tz({ hour: '2-digit', minute: '2-digit', second: '2-digit' })),
     }]);
   };
 
