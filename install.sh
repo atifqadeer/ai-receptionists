@@ -7,9 +7,10 @@
 #  (or right-click install.sh > "Run as program" in your file manager)
 #
 #  It installs everything the app needs, sets it up to start on its own
-#  when the computer boots, and opens it in your browser:
-#      Dashboard  http://localhost:3010
-#      API        http://localhost:8010
+#  when the computer boots, and prints the address to open:
+#      Dashboard  http://<this-server's-IP>:3010   (from any computer on the network)
+#  The backend API (port 8010) stays private to this machine; the dashboard
+#  passes its requests on, so only port 3010 needs to be reachable.
 #
 #  Safe to run again: it updates what is there and keeps your data.
 #
@@ -279,12 +280,14 @@ if ! as_user env PATH="$PATH" npm ci --no-audit --no-fund; then
   warn "npm ci failed; trying npm install"
   as_user env PATH="$PATH" npm install --no-audit --no-fund
 fi
-if ! as_user env PATH="$PATH" npm run build; then
+# VITE_SAME_ORIGIN_API=1: the dashboard calls the API at its own address
+# (vite.config.js passes it on), so it works from other computers.
+if ! as_user env PATH="$PATH" VITE_SAME_ORIGIN_API=1 npm run build; then
   # Known npm bug with optional native packages (rollup/esbuild): reinstall once.
   warn "Build failed; reinstalling packages and retrying once"
   as_user rm -rf node_modules
   as_user env PATH="$PATH" npm install --no-audit --no-fund
-  as_user env PATH="$PATH" npm run build
+  as_user env PATH="$PATH" VITE_SAME_ORIGIN_API=1 npm run build
 fi
 ok "Dashboard built (dist/)"
 
@@ -342,7 +345,8 @@ User=$RUN_USER
 Group=$RUN_GROUP
 WorkingDirectory=$APP_DIR
 Environment=PATH=$NODE_BIN:/usr/local/bin:/usr/bin:/bin
-ExecStart=$NODE_BIN/node $APP_DIR/node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port $FRONTEND_PORT --strictPort
+Environment=AI_BACKEND_PORT=$BACKEND_PORT
+ExecStart=$NODE_BIN/node $APP_DIR/node_modules/vite/bin/vite.js preview --host 0.0.0.0 --port $FRONTEND_PORT --strictPort
 Restart=on-failure
 RestartSec=5
 
@@ -357,6 +361,14 @@ else
   warn "systemd not found: the app won't start on its own at boot. Start it with: ai-receptionist start"
   as_user "$CTL" restart >/dev/null
   ok "Started in the background"
+fi
+
+# ---------- firewall: let other computers reach the dashboard ----------
+if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
+  $SUDO ufw allow "$FRONTEND_PORT/tcp" >/dev/null && ok "Firewall (ufw): opened port $FRONTEND_PORT"
+elif command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd --state >/dev/null 2>&1; then
+  $SUDO firewall-cmd --permanent --add-port="$FRONTEND_PORT/tcp" >/dev/null \
+    && $SUDO firewall-cmd --reload >/dev/null && ok "Firewall (firewalld): opened port $FRONTEND_PORT"
 fi
 
 # ---------- app menu + desktop icon ----------
@@ -396,15 +408,23 @@ trap - ERR
 if [ "$up" = 1 ]; then
   ok "Backend and dashboard are answering"
 else
-  warn "The app has not answered yet. See what's wrong with: ai-receptionist logs"
+  warn "The app has not answered yet. The last log lines:"
+  if [ "$HAS_SYSTEMD" = 1 ]; then
+    $SUDO journalctl --no-pager -n 25 -u ai-receptionist-backend -u ai-receptionist-web 2>/dev/null || true
+  else
+    tail -n 25 "$RUNTIME_DIR/logs/backend.log" "$RUNTIME_DIR/logs/web.log" 2>/dev/null || true
+  fi
+  warn "More with: ai-receptionist logs"
 fi
+SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[ -n "$SERVER_IP" ] || SERVER_IP="<this-server's-IP>"
 
 cat <<DONE
 
 ${G}${B}AI Receptionist is installed.${N}
 
-  Dashboard : http://localhost:$FRONTEND_PORT
-  API docs  : http://localhost:$BACKEND_PORT/docs
+  Dashboard : http://$SERVER_IP:$FRONTEND_PORT   (open it from any computer on your network)
+             http://localhost:$FRONTEND_PORT   (on this machine)
   Settings  : $ENV_FILE   (add your OPENAI_API_KEY etc., then: ai-receptionist restart)
 
   ai-receptionist status | restart | logs | stop | uninstall

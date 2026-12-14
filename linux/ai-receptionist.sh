@@ -38,8 +38,8 @@ bg_start() {
         --host 127.0.0.1 --port "$BACKEND_PORT" >>"$LOG_DIR/backend.log" 2>&1 & echo $! >"$PID_DIR/backend.pid")
   fi
   if ! bg_running web; then
-    (cd "$APP_DIR" && PATH="$NODE_BIN:$PATH" nohup "$NODE_BIN/node" node_modules/vite/bin/vite.js preview \
-        --host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort >>"$LOG_DIR/web.log" 2>&1 & echo $! >"$PID_DIR/web.pid")
+    (cd "$APP_DIR" && PATH="$NODE_BIN:$PATH" AI_BACKEND_PORT="$BACKEND_PORT" nohup "$NODE_BIN/node" node_modules/vite/bin/vite.js preview \
+        --host 0.0.0.0 --port "$FRONTEND_PORT" --strictPort >>"$LOG_DIR/web.log" 2>&1 & echo $! >"$PID_DIR/web.pid")
   fi
 }
 bg_stop() {

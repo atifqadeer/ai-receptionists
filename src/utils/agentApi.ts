@@ -4,8 +4,14 @@
 // base alone when it is not — so the simulators send every caller
 // question here instead of guessing in the browser.
 
+// Linux server install (install.sh builds with VITE_SAME_ORIGIN_API=1): the
+// dashboard's own address, which passes /api/... on to the backend (see
+// vite.config.js "preview.proxy"), so it works from any computer.
+const env = (import.meta as any).env || {};
 export const API_BASE: string =
-  (import.meta as any).env?.VITE_API_URL || 'http://localhost:8010';
+  env.VITE_API_URL ||
+  (env.VITE_SAME_ORIGIN_API === '1' && typeof window !== 'undefined' ? window.location.origin : '') ||
+  'http://localhost:8010';
 
 export interface AgentSettings {
   identity: { agentName?: string; companyName?: string; language?: string; voice?: string };

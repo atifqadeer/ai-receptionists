@@ -15,9 +15,11 @@ own whenever the computer boots.
    Or, in your file manager: right-click `install.sh` → **Run as a Program**
    (on some desktops: Properties → Permissions → "Allow executing" first).
 
-3. Type your password when asked. The browser opens at
-   **http://localhost:3010** when it's done (5–15 minutes the first time,
-   mostly downloads).
+3. Type your password when asked. When it's done (5–15 minutes the first
+   time, mostly downloads) it prints the address to open, for example
+   **http://192.168.1.50:3010**. Open it from any computer on your network
+   and sign in. Only port 3010 needs to be reachable: the dashboard passes
+   API requests on to the backend, which stays private to the server.
 
 Then put your API keys in `python-backend/.env` (for example
 `OPENAI_API_KEY`) and run `ai-receptionist restart`.
@@ -32,7 +34,7 @@ Then put your API keys in `python-backend/.env` (for example
 | Backend | Creates `python-backend/.venv-linux` and installs `requirements.txt` |
 | Speech models | Downloads Vosk (68 MB) and Whisper small.en (~480 MB) into `python-backend/models/` if missing |
 | Dashboard | Uses Node.js 20+ if installed, otherwise downloads Node.js 22 into `.runtime/`; runs `npm ci` and `npm run build` |
-| Services | `ai-receptionist-backend` (port 8010) and `ai-receptionist-web` (port 3000) as systemd services, running as your user |
+| Services | `ai-receptionist-backend` (port 8010, this machine only) and `ai-receptionist-web` (port 3010, open to your network; opens it in the firewall if ufw/firewalld is on) as systemd services, running as your user |
 | Shortcuts | `ai-receptionist` command, an app-menu entry and a desktop icon |
 
 Running `install.sh` again is safe: it updates packages, rebuilds the
