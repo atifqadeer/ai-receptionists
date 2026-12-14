@@ -308,7 +308,7 @@ export default function CallSimulator() {
       online,
       messages: [
         msg('system', online ? `Connected to ${identity.agentName}: answers come from your knowledge base and AI model.`
-          : 'Backend not reachable (http://localhost:8000): using basic offline answers.'),
+          : 'Backend not reachable (http://localhost:8010): using basic offline answers.'),
         msg('agent', opening),
       ],
     };

@@ -670,7 +670,7 @@ export default function RealCallSimulator() {
       sender: 'system',
       text: backendCallIdRef.current
         ? 'AI agent connected: answers come from your knowledge base.'
-        : 'Backend not reachable (http://localhost:8000): using basic offline answers. Start the backend for reliable knowledge-base answers.',
+        : 'Backend not reachable (http://localhost:8010): using basic offline answers. Start the backend for reliable knowledge-base answers.',
       timestamp: now,
     }]);
 

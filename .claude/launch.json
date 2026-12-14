@@ -5,13 +5,13 @@
       "name": "frontend",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
-      "port": 3000
+      "port": 3010
     },
     {
       "name": "backend",
       "runtimeExecutable": "python-backend/.venv/Scripts/python.exe",
-      "runtimeArgs": ["-m", "uvicorn", "main:app", "--app-dir", "python-backend", "--host", "127.0.0.1", "--port", "8000"],
-      "port": 8000
+      "runtimeArgs": ["-m", "uvicorn", "main:app", "--app-dir", "python-backend", "--host", "127.0.0.1", "--port", "8010"],
+      "port": 8010
     }
   ]
 }

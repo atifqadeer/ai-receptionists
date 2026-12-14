@@ -4,7 +4,7 @@ One backend at a time.
 Two backends on the same PC both run the outbound dialer (the same
 applicant gets called twice), both try to register the same SIP account
 and port, and both write data/outbound_calls.json. On Windows a second
-uvicorn can even bind port 8000 alongside the first, so nothing warns you.
+uvicorn can even bind port 8010 alongside the first, so nothing warns you.
 
 The backend holds an exclusive lock on data/backend.lock while it runs; a
 second one refuses to start. The operating system releases the lock when

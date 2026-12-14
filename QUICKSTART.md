@@ -102,8 +102,8 @@ You should see:
 INFO:     Uvicorn running on http://0.0.0.0:8000
 ```
 
-✅ Backend is running at: **http://localhost:8000**
-✅ API Documentation at: **http://localhost:8000/docs**
+✅ Backend is running at: **http://localhost:8010**
+✅ API Documentation at: **http://localhost:8010/docs**
 
 ---
 
@@ -135,7 +135,7 @@ VITE v5.x.x  ready in xxx ms
 ### ✅ STEP 7: Open Your Browser
 
 1. **Main Dashboard**: http://localhost:5173
-2. **API Docs**: http://localhost:8000/docs
+2. **API Docs**: http://localhost:8010/docs
 
 ---
 
@@ -191,11 +191,11 @@ VITE v5.x.x  ready in xxx ms
 - Make sure your virtual environment is activated
 - Run: `pip install -r requirements.txt`
 
-### "Port 8000 already in use"
+### "Port 8010 already in use"
 - Kill the existing process: 
   - Windows: `netstat -ano | findstr :8000` then `taskkill /PID <number> /F`
   - macOS/Linux: `lsof -ti:8000 | xargs kill`
-- Or change the port in `.env`: `APP_PORT=8001`
+- Or change the port in `.env`: `APP_PORT=8010`
 
 ### "OPENAI_API_KEY not set"
 - Edit the `.env` file in `python-backend/`
@@ -204,7 +204,7 @@ VITE v5.x.x  ready in xxx ms
 
 ### Frontend not connecting to backend
 - Make sure both servers are running
-- Backend should be on port 8000
+- Backend should be on port 8010
 - Check browser console for CORS errors
 
 ---
@@ -255,7 +255,7 @@ ai-receptionist-hub/
 
 ## 🆘 Need Help?
 
-- **API Documentation**: http://localhost:8000/docs (when backend is running)
+- **API Documentation**: http://localhost:8010/docs (when backend is running)
 - **Check Logs**: Look at terminal output for error messages
 - **Verify .env**: Make sure all required API keys are set
 - **Check Ports**: Ensure 8000 (backend) and 5173 (frontend) are available

@@ -27,7 +27,7 @@ export default function SetupForm({ section }: { section?: string } = {}) {
   const [syncWarning, setSyncWarning] = useState('');
   const handleSave = async () => {
     const ok = await syncAgentSettings({ identity, behavior, knowledge });
-    setSyncWarning(ok ? '' : 'Saved in this browser, but the backend (http://localhost:8000) is not running, so the AI agent could not be updated. Start the backend and save again.');
+    setSyncWarning(ok ? '' : 'Saved in this browser, but the backend (http://localhost:8010) is not running, so the AI agent could not be updated. Start the backend and save again.');
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };

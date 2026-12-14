@@ -109,9 +109,9 @@ INFO:     Uvicorn running on http://0.0.0.0:8000
 ```
 
 ### Step 8: Open Your Browser
-- **API Documentation**: http://localhost:8000/docs
-- **Health Check**: http://localhost:8000/health
-- **Root**: http://localhost:8000
+- **API Documentation**: http://localhost:8010/docs
+- **Health Check**: http://localhost:8010/health
+- **Root**: http://localhost:8010
 
 ---
 
@@ -136,31 +136,31 @@ Once running, you can test these endpoints:
 
 ### Health Check
 ```bash
-curl http://localhost:8000/health
+curl http://localhost:8010/health
 ```
 
 ### Chat with AI Agent
 ```bash
-curl -X POST http://localhost:8000/api/agent/chat \
+curl -X POST http://localhost:8010/api/agent/chat \
   -H "Content-Type: application/json" \
   -d '{"message": "I need to book an appointment", "call_id": "test-123"}'
 ```
 
 ### Start a Call
 ```bash
-curl -X POST http://localhost:8000/api/agent/call/start \
+curl -X POST http://localhost:8010/api/agent/call/start \
   -H "Content-Type: application/json" \
   -d '{"caller_name": "John Doe", "caller_number": "+1234567890"}'
 ```
 
 ### Get Automation Rules
 ```bash
-curl http://localhost:8000/api/automation/rules
+curl http://localhost:8010/api/automation/rules
 ```
 
 ### Get Analytics
 ```bash
-curl http://localhost:8000/api/analytics/dashboard
+curl http://localhost:8010/api/analytics/dashboard
 ```
 
 ---
@@ -213,10 +213,10 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### "Port 8000 already in use"
+### "Port 8010 already in use"
 Edit `.env` and change:
 ```
-APP_PORT=8001
+APP_PORT=8010
 ```
 
 ### "OPENAI_API_KEY not set"
@@ -234,8 +234,8 @@ OPENAI_API_KEY=sk-your-actual-key-here
 
 ## 📖 Documentation
 
-- **API Docs**: http://localhost:8000/docs (Swagger UI)
-- **Alternative Docs**: http://localhost:8000/redoc (ReDoc)
+- **API Docs**: http://localhost:8010/docs (Swagger UI)
+- **Alternative Docs**: http://localhost:8010/redoc (ReDoc)
 - **README**: See `README.md` in the ZIP
 - **Quick Start**: See `QUICKSTART.md` in the ZIP
 

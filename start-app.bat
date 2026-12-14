@@ -19,14 +19,14 @@ if not exist "node_modules" (
     call npm install
 )
 
-echo Starting backend on http://localhost:8000 ...
-start "AI Receptionist - Backend" cmd /k "cd /d "%~dp0python-backend" && .venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000"
+echo Starting backend on http://localhost:8010 ...
+start "AI Receptionist - Backend" cmd /k "cd /d "%~dp0python-backend" && .venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8010"
 
-echo Starting frontend on http://localhost:3000 ...
+echo Starting frontend on http://localhost:3010 ...
 start "AI Receptionist - Frontend" cmd /k "cd /d "%~dp0" && npm run dev"
 
 timeout /t 6 /nobreak >nul
-start "" http://localhost:3000
+start "" http://localhost:3010
 
 echo.
 echo Both servers are starting in their own windows.

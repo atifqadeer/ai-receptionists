@@ -75,7 +75,7 @@ echo  To start the server:
 echo    venv\Scripts\activate
 echo    python main.py
 echo.
-echo  API: http://localhost:8000
-echo  Docs: http://localhost:8000/docs
+echo  API: http://localhost:8010
+echo  Docs: http://localhost:8010/docs
 echo.
 pause

@@ -16,7 +16,7 @@ own whenever the computer boots.
    (on some desktops: Properties → Permissions → "Allow executing" first).
 
 3. Type your password when asked. The browser opens at
-   **http://localhost:3000** when it's done (5–15 minutes the first time,
+   **http://localhost:3010** when it's done (5–15 minutes the first time,
    mostly downloads).
 
 Then put your API keys in `python-backend/.env` (for example
@@ -32,7 +32,7 @@ Then put your API keys in `python-backend/.env` (for example
 | Backend | Creates `python-backend/.venv-linux` and installs `requirements.txt` |
 | Speech models | Downloads Vosk (68 MB) and Whisper small.en (~480 MB) into `python-backend/models/` if missing |
 | Dashboard | Uses Node.js 20+ if installed, otherwise downloads Node.js 22 into `.runtime/`; runs `npm ci` and `npm run build` |
-| Services | `ai-receptionist-backend` (port 8000) and `ai-receptionist-web` (port 3000) as systemd services, running as your user |
+| Services | `ai-receptionist-backend` (port 8010) and `ai-receptionist-web` (port 3000) as systemd services, running as your user |
 | Shortcuts | `ai-receptionist` command, an app-menu entry and a desktop icon |
 
 Running `install.sh` again is safe: it updates packages, rebuilds the
@@ -69,10 +69,10 @@ For security the API only answers requests from the same machine. On a
 headless server, reach the dashboard through an SSH tunnel:
 
 ```bash
-ssh -L 3000:localhost:3000 -L 8000:localhost:8000 user@your-server
+ssh -L 3000:localhost:3010 -L 8000:localhost:8010 user@your-server
 ```
 
-then open http://localhost:3000 on your own computer.
+then open http://localhost:3010 on your own computer.
 
 ## Moving from Windows
 

@@ -31,7 +31,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
   const load = () => {
     setLoadError('');
     telephonyApi.get().then(setS).catch((e) =>
-      setLoadError(e?.message || 'Could not reach the backend at http://localhost:8000. Start the backend (start-app.bat) and reload this tab.'));
+      setLoadError(e?.message || 'Could not reach the backend at http://localhost:8010. Start the backend (start-app.bat) and reload this tab.'));
   };
   useEffect(load, []);
 
@@ -176,7 +176,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
             <label className={label}>Public webhook URL</label>
             <input type="text" value={s.public_url} placeholder="https://your-subdomain.ngrok.app" onChange={(e) => set({ public_url: e.target.value })} className={input} />
             <p className="text-xs text-gray-500 mt-1">
-              The HTTPS address where the provider can reach this backend during a call (for local testing, run <code className="text-gray-300">ngrok http 8000</code> and paste its https URL).
+              The HTTPS address where the provider can reach this backend during a call (for local testing, run <code className="text-gray-300">ngrok http 8010</code> and paste its https URL).
             </p>
           </div>
           <div className="md:col-span-2">

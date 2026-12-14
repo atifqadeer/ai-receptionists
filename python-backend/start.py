@@ -63,19 +63,19 @@ def start_server():
     """Start the FastAPI server"""
     print("\n🚀 Starting AI Receptionist Hub...")
     print("=" * 50)
-    print("  📡 API:       http://localhost:8000")
-    print("  📖 API Docs:  http://localhost:8000/docs")
-    print("  💚 Health:    http://localhost:8000/health")
+    print("  📡 API:       http://localhost:8010")
+    print("  📖 API Docs:  http://localhost:8010/docs")
+    print("  💚 Health:    http://localhost:8010/health")
     print("=" * 50)
     print("\nPress Ctrl+C to stop the server\n")
     
     # Open API docs in browser
     time.sleep(2)
-    webbrowser.open("http://localhost:8000/docs")
+    webbrowser.open("http://localhost:8010/docs")
     
     # Start server
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="0.0.0.0", port=8010, reload=True)
 
 def main():
     print("\n🤖 AI Receptionist Hub - Quick Start")

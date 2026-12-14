@@ -35,7 +35,7 @@ function GeneralSettings() {
     const ok = await syncAgentSettings({ identity, behavior, knowledge });
     setSaving(false);
     setNote(ok ? { ok: true, text: 'Saved. The agent uses the new company name and language on its next call.' }
-      : { ok: false, text: 'Saved in this browser, but the backend (http://localhost:8000) is not running, so the AI agent could not be updated. Start the backend and save again.' });
+      : { ok: false, text: 'Saved in this browser, but the backend (http://localhost:8010) is not running, so the AI agent could not be updated. Start the backend and save again.' });
     if (ok) setTimeout(() => setNote(null), 3500);
   };
 

@@ -8,8 +8,8 @@
 #
 #  It installs everything the app needs, sets it up to start on its own
 #  when the computer boots, and opens it in your browser:
-#      Dashboard  http://localhost:3000
-#      API        http://localhost:8000
+#      Dashboard  http://localhost:3010
+#      API        http://localhost:8010
 #
 #  Safe to run again: it updates what is there and keeps your data.
 #
@@ -27,8 +27,8 @@ VENV_DIR="$BACKEND_DIR/.venv-linux"   # separate from the Windows .venv
 NODE_MAJOR=22
 DB_NAME="ai_receptionist"
 DB_USER="ai_receptionist"
-FRONTEND_PORT=3000
-BACKEND_PORT=8000
+FRONTEND_PORT=3010
+BACKEND_PORT=8010
 
 # ---------- output helpers ----------
 if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B=; G=; Y=; R=; N=; fi

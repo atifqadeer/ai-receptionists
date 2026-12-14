@@ -1,11 +1,11 @@
-// Client for the Python backend's AI agent (python-backend, port 8000).
+// Client for the Python backend's AI agent (python-backend, port 8010).
 // The backend answers from the knowledge base set in Agent Setup — with
 // the AI model when an OpenAI key is configured, and from the knowledge
 // base alone when it is not — so the simulators send every caller
 // question here instead of guessing in the browser.
 
 export const API_BASE: string =
-  (import.meta as any).env?.VITE_API_URL || 'http://localhost:8000';
+  (import.meta as any).env?.VITE_API_URL || 'http://localhost:8010';
 
 export interface AgentSettings {
   identity: { agentName?: string; companyName?: string; language?: string; voice?: string };

@@ -53,4 +53,4 @@ Settings > Calling > Webhooks > **Fetch applicants from your CRM (API)**:
 - Fetch automatically: off, or every 1 / 5 / 15 / 60 minutes
 
 **Fetch now** queues every applicant not imported before on the Job Calls page.
-The backend endpoint behind it: `POST http://127.0.0.1:8000/api/outbound/crm/pull`.
+The backend endpoint behind it: `POST http://localhost:8010/api/outbound/crm/pull`.

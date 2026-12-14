@@ -170,8 +170,8 @@ TWILIO_AUTH_TOKEN=your-token
 python main.py
 ```
 
-Backend runs at: `http://localhost:8000`
-API docs at: `http://localhost:8000/docs`
+Backend runs at: `http://localhost:8010`
+API docs at: `http://localhost:8010/docs`
 
 ### Step 5: Connect Frontend to Backend
 Update frontend API calls to use backend endpoints.
@@ -187,7 +187,7 @@ const handleSave = () => {
 // After (real API):
 const handleSave = async () => {
   try {
-    await fetch('http://localhost:8000/api/agent/config', {
+    await fetch('http://localhost:8010/api/agent/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config)

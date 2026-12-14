@@ -90,7 +90,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
       if (s.provider !== 'sip') setSip({ ok: false, text: 'Real calls go through the SIP / VoIP Account. Choose SIP as the provider in Settings › Calling › SIP / VoIP Account.' });
       else if (missing.length) setSip({ ok: false, text: `SIP Account is missing: ${missing.join(', ')} (Settings › Calling › SIP / VoIP Account).` });
       else setSip({ ok: true, text: `Calls go out from your SIP Account${s.credentials?.sip?.username ? ` (extension ${s.credentials.sip.username})` : ''}.` });
-    }).catch(() => setSip({ ok: false, text: 'Backend not reachable (http://localhost:8000). Start it to place real calls.' }));
+    }).catch(() => setSip({ ok: false, text: 'Backend not reachable (http://localhost:8010). Start it to place real calls.' }));
   }, []);
 
   // A lead-campaign call, shown in the same live panel as a dial-pad call.

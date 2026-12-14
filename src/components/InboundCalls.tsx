@@ -68,7 +68,7 @@ export default function InboundCalls() {
     const poll = () => telephonyApi.inbound().then((r) => {
       if (!alive) return;
       setCalls(r.calls); setStats(r.stats); setLine(r.status); setError('');
-    }).catch(() => alive && setError('Could not reach the backend at http://localhost:8000. Start it with start-app.bat.'));
+    }).catch(() => alive && setError('Could not reach the backend at http://localhost:8010. Start it with start-app.bat.'));
     poll();
     const t = setInterval(poll, 4000);
     return () => { alive = false; clearInterval(t); };

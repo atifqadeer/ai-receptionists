@@ -146,7 +146,7 @@ DEEPGRAM_API_KEY=your_paid_plan_key
 APP_ENV=development
 APP_DEBUG=true
 APP_HOST=localhost
-APP_PORT=8000
+APP_PORT=8010
 
 # Database (SQLite for dev)
 DATABASE_URL=sqlite:///./ai_receptionist_dev.db
@@ -175,7 +175,7 @@ DEEPGRAM_API_KEY=your_free_credit_key
 APP_ENV=production
 APP_DEBUG=false
 APP_HOST=0.0.0.0
-APP_PORT=8000
+APP_PORT=8010
 
 # Database (PostgreSQL for production)
 DATABASE_URL=postgresql://user:password@localhost:5432/ai_receptionist

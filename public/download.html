@@ -231,7 +231,7 @@
                     <li>Install: <code>pip install -r requirements.txt</code></li>
                     <li>Configure: <code>cp .env.example .env</code> and add your OpenAI API key</li>
                     <li>Start: <code>python main.py</code></li>
-                    <li>Open: <code>http://localhost:8000/docs</code></li>
+                    <li>Open: <code>http://localhost:8010/docs</code></li>
                 </ol>
             </div>
         </div>
@@ -306,7 +306,7 @@ websockets==12.0
 APP_ENV=development
 APP_DEBUG=true
 APP_HOST=0.0.0.0
-APP_PORT=8000
+APP_PORT=8010
 APP_SECRET_KEY=change-this-secret
 DATABASE_URL=sqlite:///./ai_receptionist.db
 OPENAI_API_KEY=sk-your-openai-api-key-here
@@ -340,7 +340,7 @@ cp .env.example .env
 python main.py
 \`\`\`
 
-Open http://localhost:8000/docs for API documentation.
+Open http://localhost:8010/docs for API documentation.
 `,
         'QUICKSTART.md': `# Quick Start Guide
 
@@ -351,7 +351,7 @@ Open http://localhost:8000/docs for API documentation.
 5. Copy env: \`cp .env.example .env\`
 6. Edit .env: Add your OPENAI_API_KEY
 7. Start: \`python main.py\`
-8. Open: http://localhost:8000/docs
+8. Open: http://localhost:8010/docs
 `,
         'app/__init__.py': `# AI Receptionist Hub`,
         'app/core/__init__.py': `# Core module`,
@@ -367,7 +367,7 @@ class Settings(BaseSettings):
     APP_ENV: str = os.getenv("APP_ENV", "development")
     APP_DEBUG: bool = os.getenv("APP_DEBUG", "true").lower() == "true"
     APP_HOST: str = os.getenv("APP_HOST", "0.0.0.0")
-    APP_PORT: int = int(os.getenv("APP_PORT", "8000"))
+    APP_PORT: int = int(os.getenv("APP_PORT", "8010"))
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./ai_receptionist.db")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
     OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4-turbo-preview")

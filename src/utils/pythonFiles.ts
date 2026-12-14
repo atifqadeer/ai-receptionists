@@ -145,7 +145,7 @@ pytest-asyncio==0.23.3
 APP_ENV=development
 APP_DEBUG=true
 APP_HOST=0.0.0.0
-APP_PORT=8000
+APP_PORT=8010
 APP_SECRET_KEY=dev-secret-key-change-in-production
 
 # Database (SQLite - simple for dev)
@@ -163,7 +163,7 @@ OPENAI_MAX_TOKENS=500
 TWILIO_ACCOUNT_SID=ACyour_test_account_sid
 TWILIO_AUTH_TOKEN=your_test_auth_token
 TWILIO_PHONE_NUMBER=+15005550006
-TWILIO_WEBHOOK_URL=http://localhost:8000/webhooks/twilio
+TWILIO_WEBHOOK_URL=http://localhost:8010/webhooks/twilio
 
 # ElevenLabs (OPTIONAL - free tier: 10k chars/month)
 # Get key: https://elevenlabs.io/ (free signup)
@@ -185,7 +185,7 @@ DEEPGRAM_API_KEY=your_free_credit_key
 # APP_ENV=production
 # APP_DEBUG=false
 # APP_HOST=0.0.0.0
-# APP_PORT=8000
+# APP_PORT=8010
 # APP_SECRET_KEY=CHANGE-THIS-TO-A-STRONG-RANDOM-KEY
 # 
 # # Database (PostgreSQL - robust for production)
@@ -401,15 +401,15 @@ def init_db():
 def start_server():
     print("\\n🚀 Starting AI Receptionist Hub...")
     print("=" * 50)
-    print("  📡 API:       http://localhost:8000")
-    print("  📖 API Docs:  http://localhost:8000/docs")
+    print("  📡 API:       http://localhost:8010")
+    print("  📖 API Docs:  http://localhost:8010/docs")
     print("=" * 50)
     
     time.sleep(2)
-    webbrowser.open("http://localhost:8000/docs")
+    webbrowser.open("http://localhost:8010/docs")
     
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="0.0.0.0", port=8010, reload=True)
 
 def main():
     print("\\n🤖 AI Receptionist Hub - Quick Start")
@@ -517,7 +517,7 @@ cp .env.example .env
 python main.py
 
 # 5. Open API docs
-# http://localhost:8000/docs
+# http://localhost:8010/docs
 \`\`\`
 
 ## Features
@@ -531,7 +531,7 @@ python main.py
 
 ## API Documentation
 
-Visit http://localhost:8000/docs when the server is running.
+Visit http://localhost:8010/docs when the server is running.
 
 ## Configuration
 
@@ -588,14 +588,14 @@ python main.py
 \`\`\`
 
 ## Step 6: Open Browser
-- API: http://localhost:8000
-- Docs: http://localhost:8000/docs
+- API: http://localhost:8010
+- Docs: http://localhost:8010/docs
 
 ## Troubleshooting
 
 **"Python not found"**: Install Python and check "Add to PATH"
 **"Module not found"**: Run \`pip install -r requirements.txt\`
-**"Port 8000 in use"**: Change APP_PORT in .env
+**"Port 8010 in use"**: Change APP_PORT in .env
 **"API key not set"**: Edit .env and add your OPENAI_API_KEY
 `,
 
@@ -626,7 +626,7 @@ class Settings(BaseSettings):
     APP_ENV: str = os.getenv("APP_ENV", "development")
     APP_DEBUG: bool = os.getenv("APP_DEBUG", "true").lower() == "true"
     APP_HOST: str = os.getenv("APP_HOST", "0.0.0.0")
-    APP_PORT: int = int(os.getenv("APP_PORT", "8000"))
+    APP_PORT: int = int(os.getenv("APP_PORT", "8010"))
     APP_SECRET_KEY: str = os.getenv("APP_SECRET_KEY", "dev-secret-key-change-in-production")
     
     # Database (must be the async aiosqlite form — the old sync default
@@ -653,7 +653,7 @@ class Settings(BaseSettings):
     TWILIO_ACCOUNT_SID: str = os.getenv("TWILIO_ACCOUNT_SID", "")
     TWILIO_AUTH_TOKEN: str = os.getenv("TWILIO_AUTH_TOKEN", "")
     TWILIO_PHONE_NUMBER: str = os.getenv("TWILIO_PHONE_NUMBER", "")
-    TWILIO_WEBHOOK_URL: str = os.getenv("TWILIO_WEBHOOK_URL", "http://localhost:8000/webhooks/twilio")
+    TWILIO_WEBHOOK_URL: str = os.getenv("TWILIO_WEBHOOK_URL", "http://localhost:8010/webhooks/twilio")
     
     # JWT
     JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "jwt-secret-key")

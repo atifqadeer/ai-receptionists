@@ -153,7 +153,7 @@ export default function OutboundCalls() {
 
   const refresh = () =>
     outboundApi.list().then((d) => { setData(d); setError(''); })
-      .catch(() => setError('Could not reach the backend at http://localhost:8000. Start it with start-app.bat.'));
+      .catch(() => setError('Could not reach the backend at http://localhost:8010. Start it with start-app.bat.'));
 
   useEffect(() => {
     refresh();

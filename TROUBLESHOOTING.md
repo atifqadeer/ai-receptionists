@@ -289,7 +289,7 @@ python main.py
 ```
 
 2. **Update Frontend API Calls**
-Replace mock data with actual API calls to `http://localhost:8000/api/...`
+Replace mock data with actual API calls to `http://localhost:8010/api/...`
 
 3. **Configure Environment**
 Set up `.env` file with your API keys

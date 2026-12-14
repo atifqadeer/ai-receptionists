@@ -143,14 +143,14 @@ python main.py
 ```
 
 #### Step 2: Connect Frontend to Backend
-Update API calls in frontend components to use `http://localhost:8000/api/...`
+Update API calls in frontend components to use `http://localhost:8010/api/...`
 
 Example in `src/components/SetupForm.tsx`:
 ```typescript
 // Replace mock save with actual API call
 const handleSave = async () => {
   try {
-    const response = await fetch('http://localhost:8000/api/agent/config', {
+    const response = await fetch('http://localhost:8010/api/agent/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(identity)

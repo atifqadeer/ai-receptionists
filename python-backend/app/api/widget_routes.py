@@ -521,7 +521,7 @@ async def widget_logo():
 
 def _public_base() -> str:
     url = (telephony.load_settings().get("public_url") or "").strip().rstrip("/")
-    return url or "http://localhost:8000"
+    return url or "http://localhost:8010"
 
 
 def _summary(chat: dict) -> dict:

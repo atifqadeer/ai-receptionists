@@ -172,8 +172,8 @@ npm run dev
 ### 6. Open the Application
 
 - **Frontend UI**: http://localhost:5173
-- **Backend API**: http://localhost:8000
-- **API Docs**: http://localhost:8000/docs
+- **Backend API**: http://localhost:8010
+- **API Docs**: http://localhost:8010/docs
 
 ---
 
@@ -264,7 +264,7 @@ DEEPGRAM_API_KEY=your-key
 Configure via the UI (Agent Setup page) or API:
 
 ```bash
-curl -X PUT http://localhost:8000/api/agent/config \
+curl -X PUT http://localhost:8010/api/agent/config \
   -H "Content-Type: application/json" \
   -d '{
     "agent_name": "Aria",
@@ -279,8 +279,8 @@ curl -X PUT http://localhost:8000/api/agent/config \
 ## 📚 API Documentation
 
 Once the backend is running, visit:
-- **Swagger UI**: http://localhost:8000/docs
-- **ReDoc**: http://localhost:8000/redoc
+- **Swagger UI**: http://localhost:8010/docs
+- **ReDoc**: http://localhost:8010/redoc
 
 ### Key Endpoints
 
@@ -429,10 +429,10 @@ docker-compose up -d
 
 ```bash
 # Test the API
-curl http://localhost:8000/health
+curl http://localhost:8010/health
 
 # Test AI chat
-curl -X POST http://localhost:8000/api/agent/chat \
+curl -X POST http://localhost:8010/api/agent/chat \
   -H "Content-Type: application/json" \
   -d '{"message": "I need to book an appointment", "call_id": "test-123"}'
 
@@ -452,6 +452,6 @@ MIT License - Feel free to use this project for your own purposes.
 ## 🤝 Support
 
 For issues and questions:
-- Check the API docs at http://localhost:8000/docs
+- Check the API docs at http://localhost:8010/docs
 - Review the logs in `python-backend/logs/`
 - Ensure all API keys are correctly set in `.env`

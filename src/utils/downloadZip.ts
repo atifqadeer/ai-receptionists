@@ -32,7 +32,7 @@ QUICK START:
 7. Copy .env.example to .env: cp .env.example .env
 8. Edit .env and add your OPENAI_API_KEY
 9. Start the server: python main.py
-10. Open http://localhost:8000/docs in your browser
+10. Open http://localhost:8010/docs in your browser
 
 For detailed instructions, see QUICKSTART.md and README.md
 
