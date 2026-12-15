@@ -63,6 +63,12 @@ def _load() -> list:
     return []
 
 
+def _load_for_write() -> list:
+    """The log, for a change that is saved back. A failed read raises instead
+    of giving [], which the save would take as "every call was deleted"."""
+    return store.load_list("inbound_calls")
+
+
 def _save(calls: list) -> None:
     store.save_list("inbound_calls", calls[-KEEP_CALLS:])
 
@@ -76,7 +82,7 @@ def list_calls(direction: str = "inbound") -> list:
 
 def clear_calls(direction: str = "inbound") -> None:
     with _store_lock:
-        _save([c for c in _load() if c.get("direction", "inbound") != direction])
+        _save([c for c in _load_for_write() if c.get("direction", "inbound") != direction])
 
 
 def get_call(call_id: str) -> Optional[dict]:
@@ -86,7 +92,7 @@ def get_call(call_id: str) -> Optional[dict]:
 
 def delete_call(call_id: str) -> bool:
     with _store_lock:
-        calls = _load()
+        calls = _load_for_write()
         kept = [c for c in calls if c["id"] != call_id]
         _save(kept)
         return len(kept) != len(calls)
@@ -161,7 +167,7 @@ def stats(calls: list) -> dict:
 
 def _add_call(record: dict) -> None:
     with _store_lock:
-        calls = _load()
+        calls = _load_for_write()
         calls.append(record)
         _save(calls)
 
@@ -172,7 +178,7 @@ def _update_call(call_id: str, **changes) -> None:
     if changes.get("outcome_said"):
         changes["outcome_said"] = call_rules.redact(changes["outcome_said"])
     with _store_lock:
-        calls = _load()
+        calls = _load_for_write()
         for c in calls:
             if c["id"] == call_id:
                 c.update(changes)
@@ -180,12 +186,50 @@ def _update_call(call_id: str, **changes) -> None:
         _save(calls)
 
 
+def _iso(value, fallback: str) -> str:
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return fallback
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def log_browser_call(data: dict) -> str:
+    """Make Outbound Call > "Test in browser": the page sends the finished
+    call (its number, name, times and transcript) and it is logged with the
+    dial-pad calls, so it shows in Recent calls and Analytics. Saved once,
+    at the end, so an abandoned browser call never sits "in progress"."""
+    now = _now()
+    started = _iso(data.get("started_at"), now)
+    ended = _iso(data.get("ended_at"), now)
+    if ended < started:
+        ended = started
+    transcript = []
+    for m in (data.get("transcript") or [])[:500]:
+        if not isinstance(m, dict):
+            continue
+        text_ = str(m.get("text") or "").strip()[:4000]
+        if text_ and m.get("role") in ("agent", "caller"):
+            transcript.append({"role": m["role"], "text": text_})
+    record = {
+        "id": uuid.uuid4().hex, "direction": "outbound", "channel": "browser",
+        "caller_number": re.sub(r"[^\d+*#]", "", str(data.get("number") or ""))[:20],
+        "caller_name": str(data.get("name") or "").strip()[:80], "extension": None,
+        "status": "completed", "started_at": started, "answered_at": started, "ended_at": ended,
+        "ended_by": "caller", "transcript": call_rules.redact_transcript(transcript), "error": None,
+        "agent_id": None, "agent_name": str(data.get("agent_name") or "").strip()[:80] or None,
+    }
+    _add_call(record)
+    logger.info(f"Browser test call logged ({len(transcript)} turns)")
+    return record["id"]
+
+
 def close_interrupted_calls() -> None:
     """At startup: calls still marked live were cut off when the backend
     stopped (restart, reload, crash). Mark them failed instead of leaving
     them "dialing" or "in progress" for ever."""
     with _store_lock:
-        calls = _load()
+        calls = _load_for_write()
         changed = 0
         for c in calls:
             if c.get("status") in ("dialing", "ringing", "in_progress"):
@@ -228,7 +272,10 @@ class InboundLine:
 
     def start(self, agent, loop: asyncio.AbstractEventLoop) -> None:
         self.agent, self.loop = agent, loop
-        close_interrupted_calls()
+        try:
+            close_interrupted_calls()
+        except Exception as e:
+            logger.warning(f"Could not tidy up interrupted calls: {e}")
         if self._thread is None:
             self._thread = threading.Thread(target=self._watchdog, daemon=True, name="inbound-line")
             self._thread.start()
@@ -573,6 +620,17 @@ class InboundCallSession(SipCallSession):
         if decision is None and turn_no == 1 and self.DIRECTION == "outbound" and call_intents.is_bare_no(heard) \
                 and re.search(r"\b(interested|looking)\b", greeting.lower()):
             decision = "not_interested"      # "no" to "are you looking for a new role?"
+        rebuttal = self._rebuttal()
+        if rebuttal is not None and decision in (None, "not_interested"):
+            # Lead Generation step 2: the first no gets "Ask once more" and
+            # the call goes on; a no to that gets "If they still say no".
+            hit = rebuttal.hear(heard, said_no=decision == "not_interested")
+            if hit:
+                self.audit.event("not_interested_rebuttal", step=hit[0], heard=heard)
+                if hit[0] == "retry":
+                    self.retry_line = hit[1]
+                    return None
+                return rebuttal.outcome, hit[1]
         if decision not in self.DECISIONS:
             return None
         if decision in ("not_interested", "wrong_number", "callback") and self.DIRECTION == "inbound" \
@@ -593,6 +651,13 @@ class InboundCallSession(SipCallSession):
 
     def _farewell(self, cfg) -> str:
         return (cfg.farewell or "Thank you for calling. Goodbye.").strip()
+
+    retry_line = ""                 # "Ask once more", waiting to be said (the Standard way)
+
+    def _rebuttal(self):
+        """The not-interested rebuttal (lead_campaign.Rebuttal) for this
+        call, or None (inbound calls: they rang us)."""
+        return None
 
     def _record_meeting(self, when: str, said: str) -> None:
         """A meeting request: on the Follow-ups page for the team."""
@@ -625,6 +690,9 @@ class InboundCallSession(SipCallSession):
         if self.DIRECTION == "outbound":
             situation = (f"You are phoning {who} (you placed this call). You have already opened with: "
                          f"\"{greeting}\" Listen to their answer and carry on from there.")
+            rebuttal = self._rebuttal()
+            if rebuttal is not None:
+                situation += "\n" + rebuttal.prompt_rule()
         else:
             situation = f"{self.caller_name or 'A caller'} phoned the company; you answer as its receptionist."
         # The Voice Agent takes deepgram_agent.PROMPT_MAX characters: the
@@ -649,6 +717,14 @@ class InboundCallSession(SipCallSession):
                 return
             self._record_decision(outcome, heard, details.get("callback_when") or "")
 
+        def before_end(outcome: str, heard: str) -> str:
+            # The LLM ending on a first "not interested": the retry comes first.
+            rebuttal = self._rebuttal()
+            hold = rebuttal.hold_end(outcome, heard) if rebuttal is not None else ""
+            if hold:
+                self.audit.event("not_interested_rebuttal", step="retry", heard=heard, by="end_call held")
+            return hold
+
         def lookup(question: str) -> str:
             # Company details (address, contact, hours, services) first, as in chat.
             hit = self.agent._company_fact(self.conv_id, question) or self.agent._kb_lookup(question)
@@ -660,7 +736,7 @@ class InboundCallSession(SipCallSession):
             decide=decide, on_outcome=on_outcome, lookup=lookup, deadline=deadline,
             should_stop=lambda: self.hangup_requested or bool(self.transfer_request), link=link,
             on_meeting=self._record_meeting, on_transfer=self._transfer_check, wants_transfer=self._wants_person,
-            on_message=lambda msg, number: self._take_message(msg, number))
+            on_message=lambda msg, number: self._take_message(msg, number), before_end=before_end)
 
     def _adapt(self, reply: str) -> str:
         """Hook: reword a reply for this kind of call (inbound: as is)."""
@@ -771,6 +847,9 @@ class InboundCallSession(SipCallSession):
                     elif said:
                         turn(said, end=True)
                     break
+                if self.retry_line:
+                    barge, self.retry_line = turn(self.retry_line), ""
+                    continue
                 if _GOODBYE.search(heard):
                     turn(farewell, end=True)
                     break
@@ -929,6 +1008,25 @@ class DialedCallSession(InboundCallSession):
 
     def _farewell(self, cfg) -> str:
         return f"Thank you for your time. Have a great day. Goodbye."
+
+    _rebuttal_obj = None
+
+    def _rebuttal(self):
+        """Settings > Agent > Lead Generation, step 2 (the first campaign
+        switched on): {name} is the first name typed on the dial pad."""
+        if self._rebuttal_obj is None:
+            from app.services import lead_campaign
+            cfg = self.agent.get_config()
+            first = (self.caller_name.split() or [""])[0]
+            who = (self.out_agent or {}).get("name") or cfg.agent_name or ""
+
+            def fill(text: str) -> str:
+                if not first:            # "That's fine, {name}." -> "That's fine."
+                    text = re.sub(r",?\s*\{name\}", "", text)
+                return lead_campaign.fill(text, {"applicant": {"first_name": first}}, who, cfg.company_name or "")
+
+            self._rebuttal_obj = lead_campaign.Rebuttal(lead_campaign.get(), fill)
+        return self._rebuttal_obj
 
     DECISIONS = ("do_not_call", "abusive", "wrong_number", "not_interested", "end_call", "voicemail", "callback")
 

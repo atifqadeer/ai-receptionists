@@ -70,6 +70,10 @@ export interface InboundCall {
   // also dnc / not_interested / wrong_number / callback / voicemail (see utils/callStatus.ts)
   status: string;
   direction?: 'inbound' | 'outbound';
+  /** 'browser': a "Test in browser" call from Make Outbound Call (no phone line, no recording). */
+  channel?: 'browser';
+  /** A dial-pad call made with a lead campaign's script (stored with the job calls). */
+  lead_campaign_id?: string | null;
   outcome?: string;
   outcome_said?: string;
   callback_when?: string;
@@ -259,6 +263,9 @@ export const telephonyApi = {
   transfer: (id: string, to: { ext_id?: string; target?: string }) =>
     call<{ ok: boolean; to: string }>(`/api/telephony/dialed/${id}/transfer`, { method: 'POST', body: JSON.stringify(to) }),
   clearDialed: () => call('/api/telephony/dialed', { method: 'DELETE' }),
+  /** A finished "Test in browser" call, saved to the call log with the dial-pad calls. keepalive: it still goes out while the page closes. */
+  logBrowserCall: (c: { number: string; name: string; agent_name: string; started_at: string; ended_at: string; transcript: Array<{ role: 'agent' | 'caller'; text: string }> }) =>
+    call<{ id: string }>('/api/telephony/dialed/browser', { method: 'POST', body: JSON.stringify(c), keepalive: true }),
 };
 
 export interface CrmPull {

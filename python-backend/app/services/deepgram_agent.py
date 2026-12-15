@@ -375,7 +375,8 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
              wants_transfer: Optional[Callable[[str], bool]] = None,
              on_message: Optional[Callable[[str, str], None]] = None,
              functions: Optional[list] = None,
-             on_function_call: Optional[Callable[[str, dict], str]] = None) -> str:
+             on_function_call: Optional[Callable[[str, dict], str]] = None,
+             before_end: Optional[Callable[[str, str], str]] = None) -> str:
     """Hold the call's conversation on the Deepgram Voice Agent.
 
     session: the sip_dialer call session (its line, clock and audit).
@@ -393,6 +394,9 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
     on_message(message, number): a message for the team.
     functions / on_function_call(name, args) -> str: extra functions for the
       LLM (screening on job calls) and what each call returns to it.
+    before_end(outcome, last_heard) -> str: the LLM called end_call; a
+      non-empty answer keeps the call going and is sent back to the LLM
+      instead (the not-interested retry it skipped).
     Returns "done", "unavailable" (nothing said: use the Standard way) or
     "dropped" (the connection broke mid-call)."""
     audit = session.audit
@@ -456,8 +460,13 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
         audit.event("voice_agent_function", function=name, arguments=args)
         if name == "end_call":
             outcome = args.get("outcome") if args.get("outcome") in OUTCOMES else "completed"
-            decided(outcome, last_user["text"], args)
-            content = "The call will end now. Say one short, polite goodbye."
+            hold = before_end(outcome, last_user["text"]) if before_end and st["end_at"] is None else ""
+            if hold:
+                audit.event("end_call_held", outcome=outcome, reason="the not-interested retry comes first")
+                content = hold
+            else:
+                decided(outcome, last_user["text"], args)
+                content = "The call will end now. Say one short, polite goodbye."
         elif name == "request_meeting":
             when = str(args.get("when") or "")
             try:

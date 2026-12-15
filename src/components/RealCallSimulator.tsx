@@ -5,6 +5,7 @@ import { syncAgentSettings, startAgentCall, askAgent, endAgentCall } from '../ut
 import DialPad from './DialPad';
 import { voiceApi } from '../utils/voiceApi';
 import { tz } from '../utils/time';
+import { telephonyApi } from '../utils/outboundApi';
 
 interface CallMessage {
   id: number;
@@ -60,6 +61,30 @@ export default function RealCallSimulator() {
   // the backend agent from the knowledge base (and the AI model, when an
   // OpenAI key is configured). null = backend offline, answer locally.
   const backendCallIdRef = useRef<string | null>(null);
+  // The call log: a browser test call is saved once, when it ends (or the
+  // page closes during it), with the transcript shown on screen.
+  const messagesRef = useRef<CallMessage[]>([]);
+  const callLogRef = useRef<{ startedAt: string; number: string; name: string; agent: string; saved: boolean } | null>(null);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
+  const saveBrowserCall = (farewell?: string) => {
+    const c = callLogRef.current;
+    if (!c || c.saved) return;
+    c.saved = true;
+    const turns = messagesRef.current
+      .filter((m) => m.sender !== 'system')
+      .map((m) => ({ role: m.sender as 'agent' | 'caller', text: m.text }));
+    if (farewell) turns.push({ role: 'agent', text: farewell });
+    telephonyApi.logBrowserCall({
+      number: c.number, name: c.name, agent_name: c.agent,
+      started_at: c.startedAt, ended_at: new Date().toISOString(), transcript: turns,
+    }).catch(() => { /* backend not running: nothing to log to */ });
+  };
+  // Closing or reloading the page mid-call still logs it.
+  useEffect(() => {
+    const onHide = () => { if (callStatusRef.current === 'active' || callStatusRef.current === 'dialing') saveBrowserCall(); };
+    window.addEventListener('pagehide', onHide);
+    return () => { window.removeEventListener('pagehide', onHide); onHide(); };
+  }, []);
   // The live voice (Deepgram / Cartesia, through the backend). Without one
   // the browser's own voices are used.
   const liveAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -633,6 +658,7 @@ export default function RealCallSimulator() {
     setCallDuration(0);
     setMessages([]);
     shouldListenRef.current = false;
+    callLogRef.current = { startedAt: new Date().toISOString(), number, name, agent: identity.agentName, saved: false };
     
     await initMicrophone();
 
@@ -692,6 +718,7 @@ export default function RealCallSimulator() {
 
   // End call
   const endCall = async () => {
+    saveBrowserCall(callStatus === 'active' ? behavior.farewell : undefined);
     shouldListenRef.current = false;
     currentUtteranceRef.current = '';
     if (backendCallIdRef.current) {

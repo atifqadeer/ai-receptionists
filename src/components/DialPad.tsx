@@ -111,9 +111,11 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
   }, [leadCall?.id, !!leadLive, leadWaiting]);
 
   // Recent dial-pad calls; quicker refresh while one is live.
-  const dialLive = calls.find((c) => LIVE.includes(c.status));
-  const live = dialLive ?? leadLive;
-  const isLead = !dialLive && !!leadLive;
+  // Lead-campaign calls in the list are job calls: hang-up and live state go through outboundApi.
+  const dialLive = calls.find((c) => LIVE.includes(c.status) && !c.lead_campaign_id);
+  const listedLeadLive = calls.find((c) => LIVE.includes(c.status) && !!c.lead_campaign_id);
+  const live = dialLive ?? leadLive ?? listedLeadLive;
+  const isLead = !dialLive && !!(leadLive ?? listedLeadLive);
   useEffect(() => {
     let alive = true;
     const poll = () => telephonyApi.dialed().then((r) => { if (alive) setCalls(r.calls); }).catch(() => {});
@@ -518,7 +520,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
             )}
           </div>
           {calls.length === 0 ? (
-            <p className="text-sm text-gray-500 text-center py-10">No calls yet. Calls you place from the dial pad appear here with their transcript.</p>
+            <p className="text-sm text-gray-500 text-center py-10">No calls yet. Calls you place from the dial pad, and browser test calls, appear here with their transcript.</p>
           ) : (
             <div className="divide-y divide-gray-800 max-h-[460px] overflow-y-auto">
               {calls.map((c) => {
@@ -531,7 +533,18 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                         <i className={`fa-solid ${c.status === 'failed' ? 'fa-phone-slash text-red-400' : c.status === 'no_answer' ? 'fa-phone-slash text-orange-400' : c.status === 'dnc' ? 'fa-ban text-red-400' : c.status === 'hung_up' ? 'fa-phone-slash text-rose-400' : c.status === 'not_interested' ? 'fa-thumbs-down text-slate-300' : 'fa-arrow-up-right text-emerald-400'} text-sm`}></i>
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm text-white truncate">{c.caller_name || c.caller_number}</p>
+                        <p className="text-sm text-white truncate">{c.caller_name || c.caller_number || 'No number'}
+                          {c.lead_campaign_id && (
+                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 align-middle">
+                              <i className="fa-solid fa-bullseye mr-1"></i>Lead: {leadCampaigns.find((l) => l.id === c.lead_campaign_id)?.name || 'campaign'}
+                            </span>
+                          )}
+                          {c.channel === 'browser' && (
+                            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30 align-middle">
+                              <i className="fa-solid fa-microphone mr-1"></i>Browser test
+                            </span>
+                          )}
+                        </p>
                         <p className="text-xs text-gray-500">{c.caller_name && `${c.caller_number} · `}{when(c.started_at)}</p>
                       </div>
                       <div className="text-right">
@@ -539,7 +552,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                         {c.answered_at && <p className="text-xs text-gray-500">{mmss(seconds(c))}</p>}
                       </div>
                       <button onClick={(e) => { e.stopPropagation(); setNumber(c.caller_number); setName(c.caller_name || ''); dial(c.caller_number, c.caller_name || ''); }}
-                        disabled={!sip?.ok || !!live || busy} title="Call again"
+                        disabled={!sip?.ok || !!live || busy || !c.caller_number} title="Call again"
                         className="w-9 h-9 rounded-full text-emerald-400 hover:bg-emerald-500/10 disabled:opacity-30 disabled:hover:bg-transparent">
                         <i className="fa-solid fa-phone text-sm"></i>
                       </button>
@@ -557,7 +570,8 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                             <strong>{m.role === 'agent' ? (c.agent_name || agentName) : 'Them'}:</strong> {m.text}
                           </p>
                         ))}
-                        {c.answered_at && (
+                        {c.lead_campaign_id && <p className="text-gray-500">Screening answers and follow-up: Outbound Job Calls.</p>}
+                        {c.answered_at && c.channel !== 'browser' && !c.lead_campaign_id && (
                           <a href={telephonyApi.inboundRecordingUrl(c.id)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-violet-300 hover:text-violet-200 mt-1">
                             <i className="fa-solid fa-download"></i> Recording (WAV)
                           </a>

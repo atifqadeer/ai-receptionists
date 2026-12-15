@@ -322,3 +322,74 @@ After each answer call record_screening_answer and do exactly what it returns:
 AFTER THE LAST QUESTION (record_screening_answer says passed): say "{f(end)}"{" then call end_call with outcome interested (the call is transferred: don't say goodbye)." if transfer else " Then ask if they have any questions and call end_call with outcome interested."}
 Company questions are answered from lookup_company_info; never promise sponsorship, a salary or a job.
 """
+
+
+class Rebuttal:
+    """Step 2 of the script ("Not looking / not interested / just started a
+    new job") on one call, for the Deepgram Voice Agent path and the dial
+    pad. The first no gets "Ask once more" and the call carries on; a no
+    to that (a plain "no" counts) gets "If they still say no" and the call
+    ends: on the Do Not Call list when that box is ticked, else
+    not_interested. A yes ("tell me more") carries on as usual.
+
+    `script`: a campaign (get()); `fill_fn(text)`: its placeholders filled
+    in for this call. Lines: .retry, .final; .outcome for the final no."""
+
+    def __init__(self, script: dict, fill_fn):
+        self.retry = fill_fn(script["not_interested_retry"])
+        self.final = fill_fn(script["not_interested_final"])
+        self.dnc = bool(script["not_interested_dnc"])
+        self.match = script
+        self.state = None        # None; "asked": waiting for their answer; "done": the retry was made
+        self.nursing = False     # the "no nursing homes" branch came up (it has its own goodbye)
+
+    @property
+    def outcome(self) -> str:
+        return "do_not_call" if self.dnc else "not_interested"
+
+    @property
+    def made(self) -> bool:
+        return self.state is not None
+
+    def hear(self, text: str, said_no: bool = False) -> Optional[tuple]:
+        """One caller sentence. said_no: the caller's no as the call sees it
+        (call_intents.detect said not_interested, or a bare "no" to "are you
+        looking?"). ("retry", line) on the first no, ("final", line) on a no
+        after it, None to carry on."""
+        from app.services import call_intents
+        replying = self.state == "asked"
+        if replying:
+            self.state = "done"
+        if no_nursing_homes(text, self.match):
+            self.nursing = True
+            return None          # the nursing-home branch, not this one
+        no = said_no or not_looking(text) or (replying and call_intents.is_bare_no(text)) or \
+            call_intents.detect(text, allow_voicemail=False) == "not_interested"
+        if replying and wants_to_hear(text) and not no:
+            return None
+        if not no:
+            return None
+        if self.state is None:
+            self.state = "asked"
+            return "retry", self.retry
+        return "final", self.final
+
+    def hold_end(self, outcome: str, last_heard: str) -> str:
+        """The Voice Agent's LLM called end_call: when it is ending on a
+        first "not interested" without making the retry, the instruction
+        to send back instead (the call goes on); else "" (the call ends)."""
+        from app.services import call_intents
+        if outcome not in ("not_interested", "do_not_call") or self.made or self.nursing:
+            return ""
+        if call_intents.detect(last_heard, allow_voicemail=False) == "do_not_call":
+            return ""            # they asked not to be called again
+        self.state = "asked"
+        return (f'Do NOT end the call yet. Say exactly: "{self.retry}" Then wait for their answer. If they still say '
+                f'no, say "{self.final}" and call end_call with outcome {self.outcome}.')
+
+    def prompt_rule(self) -> str:
+        """The rule for the Voice Agent's LLM (the dial pad's prompt)."""
+        return (f"NOT LOOKING / NOT INTERESTED / JUST STARTED A NEW JOB (or a plain no to whether they are looking): "
+                f"don't end the call. Say once: \"{self.retry}\" and wait for their answer. If yes, or they want to "
+                f"hear more: carry on and tell them about it. If they still say no: say \"{self.final}\" and call "
+                f"end_call with outcome {self.outcome}. Make this retry only ONCE in the call.")

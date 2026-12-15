@@ -87,9 +87,46 @@ async def delete_inbound_call(call_id: str):
 
 # ---- dial pad (Make Outbound Call): the agent phones a number over the SIP Account ----
 
+def _dialpad_lead_calls() -> list:
+    """Dial-pad calls made with a lead campaign's script. They are kept with
+    the job calls (Outbound Job Calls); here in the dial-pad call shape, so
+    Recent calls lists them too. `lead_campaign_id` marks them."""
+    out = []
+    for c in outbound.list_calls():
+        if c.get("source") != "dialpad" or not c.get("last_attempt_at"):
+            continue                                   # not from the dial pad, or not dialled yet
+        a = c.get("applicant") or {}
+        status = c.get("status") or ""
+        if status == "queued" and c.get("last_result"):
+            status = c["last_result"]                  # e.g. "callback": waiting to call again
+        out.append({
+            "id": c["id"], "direction": "outbound", "lead_campaign_id": c.get("lead_campaign_id"),
+            "caller_number": a.get("phone", ""),
+            "caller_name": " ".join(x for x in (a.get("first_name"), a.get("last_name")) if x),
+            "extension": None, "status": status, "outcome": c.get("outcome"),
+            "started_at": c["last_attempt_at"], "answered_at": c.get("answered_at"), "ended_at": c.get("ended_at"),
+            "error": c.get("error"), "agent_id": c.get("assigned_agent_id") or c.get("agent_id"),
+            "agent_name": c.get("agent_name"), "transfer": c.get("transfer"),
+            "transcript": [{"role": "agent" if m.get("role") == "agent" else "caller", "text": m.get("text", ""),
+                            "interrupted": m.get("interrupted")} for m in (c.get("transcript") or []) if isinstance(m, dict)],
+        })
+    return out
+
+
 @telephony_router.get("/dialed")
 async def dialed_calls():
-    return {"calls": inbound.list_calls("outbound")[:50]}
+    """Recent calls on Make Outbound Call: plain dial-pad calls, browser test
+    calls and dial-pad calls with a lead campaign's script, newest first."""
+    calls = inbound.list_calls("outbound") + _dialpad_lead_calls()
+    calls.sort(key=lambda c: c.get("started_at") or "", reverse=True)
+    return {"calls": calls[:50]}
+
+
+@telephony_router.post("/dialed/browser")
+async def log_browser_call(data: dict):
+    """A finished "Test in browser" call from Make Outbound Call. Body:
+    {number, name, agent_name, started_at, ended_at, transcript: [{role, text}]}."""
+    return {"id": inbound.log_browser_call(data or {})}
 
 
 @telephony_router.get("/dial/opening")

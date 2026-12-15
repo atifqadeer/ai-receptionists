@@ -1412,18 +1412,45 @@ class SipCallSession(threading.Thread):
                      deadline: Optional[float] = None) -> str:
         """A job call held by the Deepgram Voice Agent (the Deepgram card):
         "done", "dropped" or "unavailable" (see deepgram_agent.converse)."""
-        from app.services import call_intents, deepgram_agent, outbound_agents
+        from app.services import call_intents, deepgram_agent, lead_campaign, outbound_agents
         from app.services.outbound import _now
         turns = {"n": 0}
+        # Leads calls: Lead Generation step 2 (not looking -> "Ask once more";
+        # still no -> "If they still say no", then the call ends).
+        lead = getattr(conv, "lead", None)
+        rebuttal = lead_campaign.Rebuttal(lead, conv._lf) if lead else None
+
+        def screening() -> bool:
+            sc = getattr(conv, "screener", None)
+            return bool(sc and sc.started)
 
         def decide(text: str):
             turns["n"] += 1
             d = call_intents.detect(text, allow_voicemail=turns["n"] <= 2)
             if d is None and turns["n"] == 1 and call_intents.is_bare_no(text):
                 d = "not_interested"        # "no" to "would you be interested in this position?"
+            if rebuttal is not None and d in (None, "not_interested") and not screening():
+                hit = rebuttal.hear(text, said_no=d == "not_interested")
+                if hit:
+                    conv.state["lead_retry"] = "asked"     # the Standard way knows, if the call falls back to it
+                    self.audit.event("not_interested_rebuttal", step=hit[0], heard=text)
+                    if hit[0] == "retry":
+                        return None         # the LLM says "Ask once more" (its prompt); the call goes on
+                    return rebuttal.outcome, hit[1]
+                if d == "not_interested":
+                    return None             # the nursing-home branch: the LLM follows the script
             if d == "not_interested" and outbound_agents.referral_offer():
                 return None                 # the agent makes the referral offer before ending
             return (d, "") if d in call_intents.ENDING else None
+
+        def before_end(outcome: str, heard: str) -> str:
+            if rebuttal is None or screening():
+                return ""
+            hold = rebuttal.hold_end(outcome, heard)
+            if hold:
+                conv.state["lead_retry"] = "asked"
+                self.audit.event("not_interested_rebuttal", step="retry", heard=heard, by="end_call held")
+            return hold
 
         def on_outcome(outcome: str, heard: str, details: dict) -> None:
             if outcome == "completed":
@@ -1449,7 +1476,7 @@ class SipCallSession(threading.Thread):
             wants_transfer=outbound_agents.asks_for_person,
             on_message=lambda msg, number: self._job_message(conv, record, msg, number),
             functions=conv.voice_agent_functions() if hasattr(conv, "voice_agent_functions") else None,
-            on_function_call=getattr(conv, "voice_agent_function", None))
+            on_function_call=getattr(conv, "voice_agent_function", None), before_end=before_end)
 
     def _job_transfer_check(self, conv, reason: str) -> str:
         """The applicant asked for a person: "" when one of the agent's
