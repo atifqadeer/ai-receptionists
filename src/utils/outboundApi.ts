@@ -83,12 +83,80 @@ export interface InboundCall {
   ended_at: string | null;
   ended_by?: 'agent' | 'caller';
   error: string | null;
-  transcript: Array<{ role: 'agent' | 'caller'; text: string; interrupted?: boolean; unclear?: boolean }>;
+  /** 'system': what happened on the line (a transfer attempt, an answering machine), not words said. */
+  transcript: Array<{ role: 'agent' | 'caller' | 'system'; text: string; interrupted?: boolean; unclear?: boolean; voicemail?: boolean }>;
   /** Make Outbound Call: the Outbound Agent making the call (none: Agent Setup's name). */
   agent_id?: string | null;
   agent_name?: string | null;
   /** Live-agent transfer: put through, a callback when all were busy, or why it couldn't. */
-  transfer?: { status: 'transferred' | 'callback' | 'callback_declined' | 'failed'; label?: string; when?: string; reason?: string } | null;
+  transfer?: TransferRecord | null;
+  voicemail?: VoicemailRecord | null;
+  /** A message the caller left for the team. */
+  message?: string;
+}
+
+/** One extension rung during a live-agent transfer. */
+export interface TransferAttempt {
+  to: string;
+  target: string;
+  at: string;
+  result: 'answered' | 'busy' | 'no_answer' | 'declined' | 'caller_hung_up' | 'failed';
+  code?: number;
+  reason?: string;
+}
+
+/** A live-agent transfer on a call: who was rung, why each failed, and whether the AI agent took the caller back. */
+export interface TransferRecord {
+  status: 'transferring' | 'requested' | 'transferred' | 'callback' | 'callback_declined' | 'message' | 'failed';
+  label?: string;
+  target?: string;
+  when?: string;
+  reason?: string;
+  at?: string;
+  from_agent?: string;
+  started_at?: string;
+  attempts?: TransferAttempt[];
+  resumed_by_ai?: boolean;
+  failure_reason?: string;
+  caller_hung_up?: boolean;
+  outcome?: string;
+  message?: string;
+}
+
+/** An answering machine on the call: how it was recognised and whether the message was left. */
+export interface VoicemailRecord {
+  detected: boolean;
+  detected_by?: string;
+  at?: string;
+  left: boolean;
+  completed?: boolean;
+  message?: string;
+  recording_started_by?: string;
+  skipped?: string;
+  note?: string;
+}
+
+/** An earlier call with the same number (GET /api/telephony/history). */
+export interface PreviousCall {
+  id: string;
+  source: 'inbound' | 'dial pad' | 'job call' | 'lead call';
+  direction: 'inbound' | 'outbound';
+  number: string;
+  name: string;
+  agent_name: string;
+  job_title?: string;
+  started_at: string | null;
+  answered_at: string | null;
+  ended_at: string | null;
+  duration: number;
+  status: string;
+  outcome: string;
+  transfer: TransferRecord | null;
+  voicemail: VoicemailRecord | null;
+  message: string;
+  summary: string;
+  transcript: Array<{ role: 'agent' | 'caller' | 'system'; text: string; interrupted?: boolean }>;
+  notes: Array<{ at: string; kind: string; text: string }>;
 }
 
 export interface InboundStats {
@@ -179,11 +247,12 @@ export interface OutboundCall {
   answered_at?: string | null;
   held_reason?: string | null;
   /** Live-agent transfer: put through, or a callback when every extension was busy. */
-  transfer?: { status: 'requested' | 'transferred' | 'callback' | 'callback_declined'; label?: string; when?: string; reason?: string } | null;
+  transfer?: TransferRecord | null;
+  voicemail?: VoicemailRecord | null;
   attempts: number;
   next_attempt_at: string | null;
   error: string | null;
-  transcript: Array<{ role: 'agent' | 'applicant'; text: string; interrupted?: boolean }>;
+  transcript: Array<{ role: 'agent' | 'applicant' | 'system'; text: string; interrupted?: boolean; voicemail?: boolean }>;
   notes?: CallNote[];
   /** The conversation's progress; `screening` holds the screening answers. */
   state?: { screening?: ScreeningProgress } & Record<string, unknown>;
@@ -253,6 +322,9 @@ export const telephonyApi = {
   inboundRecordingUrl: (id: string) => withToken(`${API_BASE}/api/telephony/inbound/calls/${id}/recording`),
   // Make Outbound Call dial pad: the agent phones a number over the SIP Account.
   dialed: () => call<{ calls: InboundCall[] }>('/api/telephony/dialed'),
+  /** Earlier calls with this number (all call logs), newest first; `exclude`: the live call. */
+  history: (number: string, exclude = '') =>
+    call<{ number: string; calls: PreviousCall[] }>(`/api/telephony/history?number=${encodeURIComponent(number)}&exclude=${encodeURIComponent(exclude)}`),
   dial: (number: string, name = '', opening = '', agentId = '') => call<{ id: string }>('/api/telephony/dial', { method: 'POST', body: JSON.stringify({ number, name, opening, agent_id: agentId }) }),
   /** Dial pad with a lead campaign's script: queued as a lead of that campaign and dialled at once. */
   dialLead: (number: string, name: string, postcode: string, leadCampaignId: string, agentId = '') =>

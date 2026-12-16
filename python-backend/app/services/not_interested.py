@@ -42,7 +42,7 @@ def _backfill() -> dict:
         for c in inbound.list_calls("inbound") + inbound.list_calls("outbound"):
             if c.get("status") != "not_interested":
                 continue
-            said = next((t.get("text", "") for t in reversed(c.get("transcript") or []) if t.get("role") != "agent"), "")
+            said = next((t.get("text", "") for t in reversed(c.get("transcript") or []) if t.get("role") not in ("agent", "system")), "")
             _put(numbers, c.get("caller_number", ""), c.get("ended_at") or c.get("started_at") or "",
                  "dial pad" if c.get("direction") == "outbound" else "inbound call", said, c.get("id", ""),
                  c.get("caller_name") or "", "")
@@ -101,7 +101,7 @@ def _calls_by_id(ids: set) -> dict:
                 out[c["id"]] = {"source": "dial pad" if c.get("direction") == "outbound" else "inbound call",
                                 "name": c.get("caller_name") or "", "job": "",
                                 "said": next((t.get("text", "") for t in reversed(c.get("transcript") or [])
-                                              if t.get("role") != "agent"), "")}
+                                              if t.get("role") not in ("agent", "system")), "")}
     except Exception:
         pass
     return out

@@ -439,8 +439,8 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
             outcome_box["outcome"] = outcome
             if on_outcome:
                 on_outcome(outcome, heard, details)
-        if outcome == "voicemail":
-            st["stop_now"] = True       # the session leaves the voicemail message itself
+        if outcome in ("voicemail", "unreachable"):
+            st["stop_now"] = True       # the session leaves the voicemail message itself (none on a carrier message)
         if st["end_at"] is None:
             st["end_at"] = time.time()
             session.ending = True

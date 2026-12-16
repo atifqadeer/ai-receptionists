@@ -106,8 +106,10 @@ def _dialpad_lead_calls() -> list:
             "extension": None, "status": status, "outcome": c.get("outcome"),
             "started_at": c["last_attempt_at"], "answered_at": c.get("answered_at"), "ended_at": c.get("ended_at"),
             "error": c.get("error"), "agent_id": c.get("assigned_agent_id") or c.get("agent_id"),
-            "agent_name": c.get("agent_name"), "transfer": c.get("transfer"),
-            "transcript": [{"role": "agent" if m.get("role") == "agent" else "caller", "text": m.get("text", ""),
+            "agent_name": c.get("agent_name"), "transfer": c.get("transfer"), "voicemail": c.get("voicemail"),
+            "message": c.get("message") or "",
+            "transcript": [{"role": m.get("role") if m.get("role") in ("agent", "system") else "caller",
+                            "text": m.get("text", ""),
                             "interrupted": m.get("interrupted")} for m in (c.get("transcript") or []) if isinstance(m, dict)],
         })
     return out
@@ -120,6 +122,17 @@ async def dialed_calls():
     calls = inbound.list_calls("outbound") + _dialpad_lead_calls()
     calls.sort(key=lambda c: c.get("started_at") or "", reverse=True)
     return {"calls": calls[:50]}
+
+
+@telephony_router.get("/history")
+async def previous_conversations(number: str = "", exclude: str = "", limit: int = 10):
+    """Earlier calls with one phone number (inbound, dial pad, job and lead
+    calls), newest first, with summary and transcript: the "Previous
+    conversations" panel on a live call and on the dial pad. `exclude`: the
+    live call's id. Only that number's calls are returned."""
+    from app.services import call_history
+    calls = await asyncio.to_thread(call_history.for_number, number, exclude, max(1, min(int(limit or 10), 30)))
+    return {"number": number, "calls": calls}
 
 
 @telephony_router.post("/dialed/browser")
@@ -503,11 +516,11 @@ def _urls(request: Request, cid: str) -> tuple:
 
 async def _say(request: Request, call: dict, text: str, end: bool) -> Response:
     s = telephony.load_settings()
-    transcript = call.get("transcript", []) + [{"role": "agent", "text": text}]
+    transcript = call.get("transcript", []) + ([{"role": "agent", "text": text}] if text else [])
     await outbound.update_call(call["id"], transcript=transcript, state=call.get("state", {}),
                                outcome=call.get("outcome"), notes=call.get("notes", []))
     if end:
-        return _voice_response(*telephony.say_and_hangup(s, text))
+        return _voice_response(*telephony.say_and_hangup(s, text or "Goodbye."))
     gather, noinput = _urls(request, call["id"])
     return _voice_response(*telephony.say_and_listen(s, text, gather, noinput))
 
@@ -518,8 +531,37 @@ async def voice_answer(request: Request, cid: str):
     s = telephony.load_settings()
     if not call:
         return _voice_response(*telephony.say_and_hangup(s, "Sorry, this call could not be found. Goodbye."))
-    await outbound.update_call(cid, status="in_progress", answered_at=outbound._now())
+    fields = await _speech_and_status(request)
+    answered_by = str(fields["raw"].get("AnsweredBy") or "").lower()
+    if call.get("answered_at") and call.get("transcript") and call.get("status") == "in_progress" and not answered_by:
+        # The provider sent the answer webhook again (a retry): carry on, don't restart the call.
+        last = next((t["text"] for t in reversed(call["transcript"]) if t.get("role") == "agent"), "")
+        gather, noinput = _urls(request, cid)
+        return _voice_response(*telephony.say_and_listen(s, last or "Sorry, could you say that again?", gather, noinput))
+    await outbound.update_call(cid, status="in_progress", answered_at=call.get("answered_at") or outbound._now(),
+                               answered_by=answered_by or None)
     conv = _conversation(request, call)
+    if answered_by in telephony.MACHINE_ANSWERS or answered_by == "fax":
+        # The provider's answering-machine detection: its greeting has finished (beep), so
+        # the voicemail message is played straight away and the call ends.
+        machine = answered_by != "fax"
+        text = conv.voicemail_line() if machine and hasattr(conv, "voicemail_line") else ""
+        call["outcome"] = "voicemail" if machine else "unreachable"
+        note = ("Answering machine detected by the provider (" + answered_by.replace("_", " ") + ")."
+                if machine else "A fax machine answered.")
+        call["transcript"] = call.get("transcript", []) + [{"role": "system", "text": note}]
+        vm = {"detected": True, "detected_by": f"provider ({answered_by})", "at": outbound._now(),
+              "left": bool(text), "message": text, "recording_started_by": answered_by}
+        if machine and not text:
+            vm["skipped"] = "voicemail messages are switched off (Settings > Agent > Agents Setup)"
+        await outbound.update_call(cid, outcome=call["outcome"], voicemail=vm if machine else None)
+        logger.info(f"Outbound {cid}: {answered_by}: " + ("voicemail message left" if text else "hung up"))
+        if text:
+            await outbound.update_call(cid, transcript=call["transcript"] + [
+                {"role": "agent", "text": text, "voicemail": True},
+                {"role": "system", "text": "Voicemail message left."}])
+            return _voice_response(*telephony.say_and_hangup(s, text))
+        return await _say(request, call, "", end=True)
     return await _say(request, call, conv.opening(), end=False)
 
 
@@ -556,12 +598,19 @@ async def voice_status(request: Request, cid: str):
     status = telephony.STATUS_MAP.get((fields["status"] or "").lower())
     if status:
         if status in ("completed", "no_answer", "busy", "failed", "cancelled"):
+            call = outbound.get_call(cid)
+            # A repeated or late final event: the call has already been finished (and maybe
+            # re-queued for its next attempt), so finishing it again would count it twice.
+            if not call or call.get("status") not in ("dialing", "ringing", "in_progress"):
+                logger.info(f"Outbound {cid}: final event {status!r} ignored (call already {call and call.get('status')})")
+                return {"ok": True, "ignored": True}
             await outbound.finish_call(cid, status)
         else:
             call = outbound.get_call(cid)
             # Events can arrive out of order: never move an answered call
-            # back to dialling or ringing.
-            if call and not (call["status"] == "in_progress" and status in ("dialing", "ringing")):
+            # back to dialling or ringing, nor a finished call back to live.
+            live = ("dialing", "ringing", "in_progress")
+            if call and call.get("status") in live and not (call["status"] == "in_progress" and status in ("dialing", "ringing")):
                 await outbound.update_call(cid, status=status)
     return {"ok": True}
 

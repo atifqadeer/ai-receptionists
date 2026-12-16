@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { outboundApi, leadCampaignApi, LeadCampaign, CallsResponse, OutboundCall, CallNote, CrmStatus } from '../utils/outboundApi';
+import { SystemNote, TransferDetails, VoicemailDetails, PreviousConversations, Badge, transferBadge, voicemailBadge } from './CallRecordParts';
 import { STATUS_STYLE, OUTCOME_STYLE, statusLabel, outcomeLabel } from '../utils/callStatus';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import AgentPicker, { useAgentChoices } from './AgentPicker';
@@ -468,7 +469,10 @@ export default function OutboundCalls() {
                       {c.outcome ? <span className={`text-xs px-2 py-0.5 rounded-full ${OUTCOME_STYLE[c.outcome] || OUTCOME_STYLE.unknown}`}>{outcomeLabel(c.outcome)}</span> : <span className="text-gray-600">—</span>}
                       {c.send_details && <div className="text-xs text-gray-400 mt-1"><i className="fa-regular fa-envelope mr-1"></i>send details</div>}
                       <ScreeningBadge call={c} />
-                      {c.transfer?.status === 'transferred' && (
+                      {(c.transfer?.attempts?.length || c.voicemail?.detected) ? (
+                        <div className="flex gap-1.5 mt-1 flex-wrap"><Badge b={transferBadge(c.transfer)} /><Badge b={voicemailBadge(c.voicemail)} /></div>
+                      ) : null}
+                      {c.transfer?.status === 'transferred' && !c.transfer.attempts?.length && (
                         <div className="text-xs text-emerald-300/90 mt-1"><i className="fa-solid fa-right-left mr-1"></i>put through to {c.transfer.label}</div>
                       )}
                       {c.transfer?.status === 'callback' && (
@@ -490,7 +494,7 @@ export default function OutboundCalls() {
                         <button onClick={() => setPreviewOf(c)} className="px-2.5 py-1.5 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 text-xs" title="Rehearse this call as a text chat">
                           <i className="fa-solid fa-comments mr-1"></i>Test script
                         </button>
-                        {(c.transcript.length > 0 || (c.notes?.length ?? 0) > 0) && (
+                        {(c.transcript.length > 0 || (c.notes?.length ?? 0) > 0 || !!c.voicemail?.detected) && (
                           <button onClick={() => setTranscriptOf(c)} className="px-2.5 py-1.5 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 text-xs">
                             <i className="fa-solid fa-file-lines mr-1"></i>Notes &amp; transcript
                             {(c.notes?.length ?? 0) > 0 && <span className="ml-1 text-violet-300">({c.notes!.length})</span>}
@@ -531,6 +535,12 @@ export default function OutboundCalls() {
         <Modal title={`Call notes: ${transcriptOf.applicant.first_name || transcriptOf.applicant.phone}`} onClose={() => setTranscriptOf(null)}>
           <div className="overflow-y-auto">
             <ScreeningAnswers call={transcriptOf} />
+            {(transcriptOf.transfer || transcriptOf.voicemail?.detected) && (
+              <div className="px-5 pt-4 space-y-2">
+                <TransferDetails t={transcriptOf.transfer} />
+                <VoicemailDetails v={transcriptOf.voicemail} />
+              </div>
+            )}
             <CallNotes notes={transcriptOf.notes || []} />
             {transcriptOf.transcript.length > 0 && (
               <>
@@ -538,6 +548,9 @@ export default function OutboundCalls() {
                 <Bubbles lines={transcriptOf.transcript} />
               </>
             )}
+            <div className="px-5 pb-5">
+              <PreviousConversations number={transcriptOf.applicant.phone} exclude={transcriptOf.id} />
+            </div>
           </div>
         </Modal>
       )}
@@ -661,7 +674,7 @@ function CallNotes({ notes }: { notes: CallNote[] }) {
 function Bubbles({ lines }: { lines: Array<{ role: string; text: string; interrupted?: boolean }> }) {
   return (
     <div className="p-5 space-y-3 overflow-y-auto">
-      {lines.map((t, i) => (
+      {lines.map((t, i) => t.role === 'system' ? <SystemNote key={i} text={t.text} /> : (
         <div key={i} className={`flex ${t.role === 'agent' ? 'justify-start' : 'justify-end'}`}>
           <div className={`max-w-[80%] rounded-xl px-4 py-2.5 text-sm ${t.role === 'agent' ? 'bg-gray-800 text-gray-200' : 'bg-violet-600/80 text-white'}`}>
             <div className="text-[10px] uppercase tracking-wide opacity-60 mb-0.5">

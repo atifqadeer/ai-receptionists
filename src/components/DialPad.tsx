@@ -4,6 +4,7 @@ import { useAgentChoicesState, describe } from './AgentPicker';
 import { telephonyApi, outboundApi, leadCampaignApi, InboundCall, OutboundCall, LeadCampaign } from '../utils/outboundApi';
 import { STATUS_LABEL, STATUS_TEXT } from '../utils/callStatus';
 import { tz, dayKey } from '../utils/time';
+import { SystemNote, TransferDetails, VoicemailDetails, PreviousConversations, Badge, transferBadge, voicemailBadge } from './CallRecordParts';
 
 // Make Outbound Call > start screen: a phone dial pad. "Call" makes the AI agent
 // phone the number over the SIP Account (a real call, logged below with
@@ -366,7 +367,7 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
               {live.transcript.length === 0 && (
                 <p className="text-sm text-gray-500 text-center py-6">{live.status === 'in_progress' ? `${live.agent_name || agentName} is about to speak…` : 'Waiting for the call to be answered…'}</p>
               )}
-              {live.transcript.map((m, i) => (
+              {live.transcript.map((m, i) => m.role === 'system' ? <SystemNote key={i} text={m.text} /> : (
                 <div key={i} className={`flex ${m.role === 'agent' ? 'justify-start' : 'justify-end'}`}>
                   <div className={`max-w-[80%] px-4 py-2.5 rounded-2xl text-sm ${m.role === 'agent' ? 'bg-gray-800 border border-gray-700 text-white rounded-bl-md' : 'bg-violet-600 text-white rounded-br-md'}`}>
                     <p className="text-[10px] uppercase tracking-wide opacity-60 mb-0.5">{m.role === 'agent' ? (live.agent_name || agentName) : 'Them'}</p>
@@ -378,6 +379,12 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
               ))}
               <div ref={liveEndRef} />
             </div>
+            {(live.transfer || live.voicemail) && (
+              <div className="px-5 pb-4 space-y-2">
+                <TransferDetails t={live.transfer} />
+                <VoicemailDetails v={live.voicemail} />
+              </div>
+            )}
           </div>
         ) : (
           <div className="bg-gradient-to-br from-violet-600/10 to-indigo-600/10 rounded-2xl border border-violet-500/30 p-6 flex items-center gap-5">
@@ -393,6 +400,12 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
               </p>
             </div>
           </div>
+        )}
+
+        {live ? (
+          <PreviousConversations number={live.caller_number} exclude={live.id} title="Previous conversations with this number" />
+        ) : (
+          <PreviousConversations number={number} title="Before you call: previous conversations" />
         )}
 
         {!live && (
@@ -546,6 +559,9 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                           )}
                         </p>
                         <p className="text-xs text-gray-500">{c.caller_name && `${c.caller_number} · `}{when(c.started_at)}</p>
+                        {(c.transfer || c.voicemail?.detected) && (
+                          <div className="flex gap-1.5 mt-1 flex-wrap"><Badge b={transferBadge(c.transfer)} /><Badge b={voicemailBadge(c.voicemail)} /></div>
+                        )}
                       </div>
                       <div className="text-right">
                         <p className={`text-xs ${cls}`}>{label}</p>
@@ -560,12 +576,11 @@ export default function DialPad({ agentName, companyName, voice, browserReady, o
                     {open === c.id && (
                       <div className="px-5 pb-4 pl-[4.25rem] space-y-1.5 text-xs">
                         {c.error && <p className="text-red-300">{c.error}</p>}
-                        {c.transfer?.status === "transferred" && <p className="text-emerald-300"><i className="fa-solid fa-right-left mr-1"></i>Put through to {c.transfer.label}</p>}
-                        {c.transfer?.status === "callback" && <p className="text-sky-300" title={c.transfer.reason}><i className="fa-solid fa-phone-volume mr-1"></i>All live agents busy: callback {c.transfer.when || "office hours"} (Follow-ups)</p>}
-                        {c.transfer?.status === "callback_declined" && <p className="text-gray-400" title={c.transfer.reason}>All live agents busy: no callback wanted</p>}
-                        {c.transfer?.status === "failed" && <p className="text-red-300">Transfer failed: {c.transfer.reason}</p>}
+                        <TransferDetails t={c.transfer} />
+                        <VoicemailDetails v={c.voicemail} />
+                        {c.message && <p className="text-gray-300"><strong>Message for the team:</strong> {c.message}</p>}
                         {c.transcript.length === 0 && !c.error && <p className="text-gray-500">No conversation.</p>}
-                        {c.transcript.map((m, i) => (
+                        {c.transcript.map((m, i) => m.role === 'system' ? <SystemNote key={i} text={m.text} /> : (
                           <p key={i} className={m.role === 'agent' ? 'text-violet-200' : 'text-gray-200'}>
                             <strong>{m.role === 'agent' ? (c.agent_name || agentName) : 'Them'}:</strong> {m.text}
                           </p>

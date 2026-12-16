@@ -34,7 +34,7 @@ import re
 from typing import Optional
 
 # Outcomes that end the call.
-ENDING = ("do_not_call", "not_interested", "wrong_number", "voicemail", "callback", "abusive", "end_call")
+ENDING = ("do_not_call", "not_interested", "wrong_number", "voicemail", "unreachable", "callback", "abusive", "end_call")
 
 # The call's final status for each outcome (shown in the call lists).
 STATUS_FOR = {
@@ -44,6 +44,7 @@ STATUS_FOR = {
     "callback": "callback",
     "abusive": "completed",
     "end_call": "dropped",
+    "unreachable": "no_answer",      # a carrier announcement: tried again later, like no answer
 }
 
 _CALL = r"(call|calling|ring|ringing|phone|phoning|contact|contacting|bother|bothering|text|texting|message|messaging)"
@@ -98,13 +99,35 @@ _WRONG_NUMBER = [
 ]
 
 _VOICEMAIL = [
-    r"\b(leave|record) (a|your) (message|voicemail)\b",
-    r"\bafter the (tone|beep)\b",
+    r"\b(leave|record) (a|your|me a|us a) (short |brief |detailed )?(message|voicemail|name and number)\b",
+    r"\bleave (your|a) (name|number|details)\b",
+    r"\b(after|at) the (tone|beep|signal)\b",
     r"\b(the person|the number|the customer|the subscriber) you (are|have) (calling|called|dialled|dialed)\b",
-    r"\b(is )?not available (to take your call|right now|at the moment)\b",
-    r"\b(voice ?mail|mailbox|answer ?phone|answering machine)\b",
+    r"\b(not available|unavailable|unable) to (take|answer) (your|the|this) call\b",
+    r"\b(is|are) (currently |not )?(not available|unavailable)\b|\b(is|are)n'?t available\b",
+    r"\b(voice ?mail|mailbox|answer ?phone|answering (machine|service)|voice messag(e|ing))\b",
+    r"\byou('ve| have) reached\b",
+    r"\b(can't|cannot|can not|unable to|not able to) (take|answer|get to|come to) (your call|the phone|my phone|the call)\b",
+    r"\b(i'll|i will|we'll|we will) (get back to you|call you back|return your call) (as soon as|shortly|when)\b",
+    r"\b(forwarded|transferred) to (an automated|a voice|the voice)\b",
+    r"\bpress (the )?(hash|pound|star|\d)( key)? (when|to|for)\b",
+    r"\bwhen you (have )?finished recording\b",
     r"\bplease try (again )?later\b",
 ]
+
+# The network, not a person or a machine taking messages: no voicemail can be left.
+_CARRIER = [
+    r"\b(is|has been) (not|no longer) (in service|in use|available|reachable|connected)\b",
+    r"\b(not in service|out of service|been disconnected|switched off|turned off|out of (coverage|range))\b",
+    r"\b(cannot|can't|could not|couldn't) be (reached|completed|connected|found)\b",
+    r"\b(is )?(not reachable|unreachable)\b",
+    r"\b(check|verify) the number and (dial|try|call) again\b",
+    r"\ball (lines|circuits|our lines) (are|to this number are) (busy|engaged)\b",
+    r"\b(number|subscriber) (does not|doesn't) exist\b",
+    r"\bnot (a )?valid number\b",
+]
+# A greeting that takes messages wins over the network words in it.
+_TAKES_MESSAGES = re.compile(r"\b(leave|record)\b.*\b(message|voicemail|name|number)\b|\b(after|at) the (tone|beep)\b")
 
 _CALLBACK = [
     r"\b(call|ring|phone|try) (me )?(back|again )?(later|tomorrow|tonight|this (afternoon|evening)|next week|another time|in (a|an|\d+|half an) (hour|minute|bit)|after \d)",
@@ -171,7 +194,10 @@ _SELF_REQUEST = re.compile(r"\b(can|could|may|shall|should) i\b|\bi('?d| would)?
                            r"\b(leave|take) me a\b|\?\s*$")
 _MACHINE_ONLY = re.compile(r"\bafter the (tone|beep)\b|\bnot available to take your call\b|"
                            r"\b(the person|the number|the customer|the subscriber) you (are|have) (calling|called|dialled|dialed)\b|"
-                           r"\byou (have|'?ve) reached\b|\bmailbox (is )?full\b")
+                           r"\byou (have|'?ve) reached\b|\bmailbox (is )?full\b|\bat the (tone|beep)\b|"
+                           r"\b(can't|cannot|unable to) (take|answer|get to|come to) (your call|the phone)\b|"
+                           r"\b(voice ?mail|answering machine|voice messaging)\b|"
+                           r"\b(i'll|i will|we'll) (get back to you|return your call) as soon as\b")
 
 
 def _asks_to_leave_message(t: str) -> bool:
@@ -184,6 +210,8 @@ def detect(text: str, allow_voicemail: bool = True) -> Optional[str]:
     t = normalize(text)
     if not t:
         return None
+    if allow_voicemail and _any(_CARRIER, t) and len(t.split()) >= 4 and not _TAKES_MESSAGES.search(t):
+        return "unreachable"
     if allow_voicemail and _any(_VOICEMAIL, t) and len(t.split()) >= 4 and not _asks_to_leave_message(t):
         return "voicemail"
     if _any(_DNC, t):

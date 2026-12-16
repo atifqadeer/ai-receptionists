@@ -1163,6 +1163,58 @@ class SipCallSession(threading.Thread):
         # The caller has been told to hold for a colleague (so the transfer
         # doesn't say it twice; if not, transfer_to_live_agent says it).
         self.transfer_announced = False
+        # The call's transcript and how to save it (set by run()), so what is
+        # said outside the main conversation (a transfer, the callback offer
+        # after a failed one, a message, a voicemail) is in the call history too.
+        self.transcript: Optional[list] = None
+        self.save_transcript: Optional[Callable[[], None]] = None
+        self.save_fields: Optional[Callable[..., None]] = None    # save other fields on the call record
+        self.other_role = "caller"
+        self.answered_at = 0.0           # time.time() when the call was answered
+
+    # ---- the transcript, for what is said outside the main conversation ----
+
+    def log_line(self, role: str, text: str, **extra) -> None:
+        """Add a line to the call's transcript and save it."""
+        text = (text or "").strip()
+        if self.transcript is None or not text:
+            return
+        self.transcript.append({"role": role, "text": text, **extra})
+        if self.save_transcript:
+            try:
+                self.save_transcript()
+            except Exception as e:
+                logger.warning(f"Call {self.call_id[:8]}: transcript not saved: {e}")
+
+    def note(self, text: str, **extra) -> None:
+        """A system line in the transcript ("Transferring to Reception...")."""
+        self.log_line("system", text, **extra)
+
+    def speak(self, text: str, interruptible: bool = True):
+        """say(), written to the transcript."""
+        if not self._answered():
+            return None
+        self.log_line("agent", text)
+        return self.say(text, interruptible=interruptible)
+
+    def hear(self, barge=None) -> str:
+        """listen(), written to the transcript."""
+        heard = self.listen(barge) if self._answered() else ""
+        self.log_line(self.other_role, heard)
+        return heard
+
+    def save(self, **changes) -> None:
+        if self.save_fields:
+            try:
+                self.save_fields(**changes)
+            except Exception as e:
+                logger.warning(f"Call {self.call_id[:8]}: {', '.join(changes)} not saved: {e}")
+
+    def in_machine_window(self, turn_no: int) -> bool:
+        """Early enough in the call that an answering machine may still be
+        talking: its first turns, or the first 45 s (a long greeting is sent
+        sentence by sentence)."""
+        return turn_no <= 3 or (self.answered_at and time.time() - self.answered_at < MACHINE_WINDOW_SECONDS)
 
     # Run a coroutine of the call store on the main loop and wait for it.
     def _store(self, coro):
@@ -1431,7 +1483,7 @@ class SipCallSession(threading.Thread):
 
         def decide(text: str):
             turns["n"] += 1
-            d = call_intents.detect(text, allow_voicemail=turns["n"] <= 2)
+            d = call_intents.detect(text, allow_voicemail=self.in_machine_window(turns["n"]))
             if d is None and turns["n"] == 1 and call_intents.is_bare_no(text):
                 d = "not_interested"        # "no" to "would you be interested in this position?"
             if rebuttal is not None and d in (None, "not_interested") and not screening():
@@ -1535,6 +1587,7 @@ class SipCallSession(threading.Thread):
                 return
             self.audit.answered()
             self.clock = time.time()
+            self.answered_at = self.clock
             # Call Rules: the longest a call may last (job calls and the dial pad).
             from app.services import call_rules
             deadline = self.clock + 60 * int(call_rules.get()["max_call_minutes"])
@@ -1550,6 +1603,13 @@ class SipCallSession(threading.Thread):
                 self._store(outbound.update_call(self.call_id, transcript=list(transcript),
                                                  state=record.get("state", {}), outcome=record.get("outcome"),
                                                  notes=record.get("notes", []), transfer=record.get("transfer")))
+
+            def save_fields(**changes):
+                record.update(changes)        # the next save() keeps them
+                self._store(outbound.update_call(self.call_id, **changes))
+
+            self.transcript, self.save_transcript, self.save_fields = transcript, save, save_fields
+            self.other_role = "applicant"
 
             def turn(text: str, end: bool):
                 """Say `text`; the applicant may talk over it (not over a goodbye)."""
@@ -1605,8 +1665,15 @@ class SipCallSession(threading.Thread):
                         self.caller_transfer = True
                         break
                 reply, end = conv.reply(heard, interrupted=interrupted)
-                if end and record.get("outcome") == "voicemail" and self._answered():
-                    self.wait_quiet()           # the greeting and beep first
+                if end and record.get("outcome") in ("voicemail", "unreachable"):
+                    self.audit.event("reply", heard=heard, end_call=True, kind="machine", outcome=record["outcome"])
+                    save()
+                    if record["outcome"] == "voicemail":
+                        self.leave_voicemail(reply, detected_by="greeting words")   # after the greeting and beep
+                    else:
+                        self.ending = True
+                        self.note("Carrier announcement: the number can't be reached right now.")
+                    break
                 notes = record.get("notes") or []
                 self.audit.event("reply", heard=heard, interrupted=interrupted, end_call=end,
                                  kind=notes[-1]["kind"] if heard and notes else "silence",
@@ -1632,7 +1699,10 @@ class SipCallSession(threading.Thread):
             if self.caller_transfer and self._answered():
                 self._transfer(conv, record, asked=True)     # they asked for a person
             elif agent_done and record.get("outcome") == "voicemail" and self._answered():
-                self.leave_voicemail(conv.voicemail_line() if hasattr(conv, "voicemail_line") else "")
+                self.leave_voicemail(conv.voicemail_line() if hasattr(conv, "voicemail_line") else "",
+                                     detected_by="greeting words (voice agent)")
+            elif agent_done and record.get("outcome") == "unreachable":
+                self.note("Carrier announcement: the number can't be reached right now.")
             elif record.get("outcome") == "interested" and hasattr(conv, "transfer_ready"):
                 if plan == "transfer" and self._answered():
                     self._transfer(conv, record)
@@ -1705,7 +1775,14 @@ class SipCallSession(threading.Thread):
                                             declined=result["status"] == "callback_declined",
                                             said=result.get("message") or result.get("said", ""),
                                             note=(f"Message: {result['message']}" if result.get("message") else ""))
-            self._store(outbound.update_call(self.call_id, transfer=record.get("transfer")))
+                # Keep the attempts (who was rung, why each failed, AI took over) with the callback.
+                booked = (getattr(conv, "call", None) or record).get("transfer") or record.get("transfer") or {}
+                record["transfer"] = {**booked, **{k: result[k] for k in TRANSFER_DETAIL_KEYS if k in result},
+                                      "outcome": result["status"]}
+                if result.get("message"):
+                    record["message"] = result["message"]
+            self._store(outbound.update_call(self.call_id, transfer=record.get("transfer"),
+                                             **({"message": record["message"]} if record.get("message") else {})))
 
         self.transfer_to_live_agent(agent, done)
 
@@ -1720,6 +1797,13 @@ class SipCallSession(threading.Thread):
         to try first (chosen with the dashboard's Transfer button)."""
         from app.services import outbound_agents
         self.ending = True
+        # The transfer's record on the call (Call history): who from, each
+        # extension tried and why it failed, and whether the AI agent took
+        # the caller back. Saved as it goes, so a live view shows it too.
+        info = {"status": "transferring", "from_agent": agent.get("name", ""), "started_at": _now_iso(),
+                "attempts": [], "resumed_by_ai": False}
+        self.save(transfer=dict(info))
+        self.note(f"Transferring the call to a live agent of {agent.get('name') or 'the team'}.")
         self._announce_transfer()
         tried, failed = (), []
         for _ in agent["extensions"]:
@@ -1729,15 +1813,20 @@ class SipCallSession(threading.Thread):
             tried += (ext["id"],)
             target = dial_target(ext["target"], self.settings)
             self.audit.event("transfer", to=ext["label"], target=target)
+            attempt = {"to": ext["label"], "target": ext["target"], "at": _now_iso()}
+            self.note(f"Ringing {ext['label']} ({ext['target']})...")
             try:
                 ok, detail, code = self._connect_live_agent(target)
             except Exception as e:
                 ok, detail, code = False, f"transfer failed: {e}", 0
             self.audit.event("transfer_result", to=ext["label"], ok=ok, detail=detail)
+            attempt.update(result="answered" if ok else transfer_failure(code, detail), code=code, reason=detail)
+            info["attempts"].append(attempt)
             if ok:
                 outbound_agents.mark_busy(ext["id"], float(agent.get("busy_minutes") or 0))
                 logger.info(f"SIP call {self.call_id}: transferred to {ext['label']} ({target})")
-                done({"status": "transferred", "label": ext["label"], "target": ext["target"],
+                self.note(f"Connected to {ext['label']}. The live agent took the call.")
+                done({**info, "status": "transferred", "label": ext["label"], "target": ext["target"],
                       "at": _now_iso(), "detail": detail})
                 deadline = time.time() + 5          # the PBX usually ends our side itself
                 while self._answered() and time.time() < deadline:
@@ -1748,18 +1837,24 @@ class SipCallSession(threading.Thread):
                 outbound_agents.mark_busy(ext["id"], outbound_agents.BUSY_RETRY_MINUTES)
             failed.append(f"{ext['label']}: {detail}")
             logger.warning(f"SIP call {self.call_id}: transfer to {ext['label']} failed: {detail}")
+            self.note(f"{ext['label']} did not take the call ({attempt['result'].replace('_', ' ')}: {detail}).")
+            self.save(transfer=dict(info))
             if not self._answered():
                 break                              # the other side has gone
             if any(e["id"] not in tried for e in outbound_agents.available_extensions(agent)):
-                self.say("I'm sorry, that colleague is busy at the moment. Let me try someone else for you, "
-                         "please stay on the line.", interruptible=False)
+                self.speak("I'm sorry, that colleague is busy at the moment. Let me try someone else for you, "
+                           "please stay on the line.", interruptible=False)
         why = "no live agent was free (all busy, full or outside office hours)"
         if failed:
             why = "no live agent could take the call (" + "; ".join(failed) + ")"
+        info["failure_reason"] = why
         if not self._answered():
-            done({"status": "callback", "when": "", "reason": why})
+            self.note("The caller hung up while waiting for a live agent.")
+            done({**info, "status": "callback", "when": "", "reason": why, "caller_hung_up": True})
             return
-        done(self.offer_callback(why, agent))
+        info["resumed_by_ai"] = True
+        self.note(f"No live agent took the call ({why}). The AI agent resumed the conversation.")
+        done({**info, **self.offer_callback(why, agent)})
 
     def _ring_live_agent(self, target: str) -> tuple:
         """Ring the live agent from our own line while the caller holds:
@@ -1810,7 +1905,7 @@ class SipCallSession(threading.Thread):
         if not self._answered():
             return
         if not self.transfer_announced:
-            self.say(TRANSFER_HOLD_LINE, interruptible=False)
+            self.speak(TRANSFER_HOLD_LINE, interruptible=False)
             self.transfer_announced = True
         if self._answered():
             self.audit.event("transfer_beep")
@@ -1855,10 +1950,10 @@ class SipCallSession(threading.Thread):
         """Ask for their message and write it down (a few sentences, up to
         MESSAGE_MAX_SECONDS). Returns what they said."""
         from app.services import outbound_agents
-        barge = self.say(outbound_agents.MESSAGE_PROMPT, interruptible=False)
+        barge = self.speak(outbound_agents.MESSAGE_PROMPT, interruptible=False)
         parts, end = [], time.time() + MESSAGE_MAX_SECONDS
         while self._answered() and time.time() < end:
-            heard = self.listen(barge)
+            heard = self.hear(barge)
             barge = None
             if not heard:
                 break               # a pause: they've finished
@@ -1880,15 +1975,72 @@ class SipCallSession(threading.Thread):
             elif time.time() - quiet_since >= quiet_seconds:
                 break
 
-    def leave_voicemail(self, text: str) -> None:
-        """An answering machine picked up: wait for the beep, then leave `text`."""
-        if not text or not self._answered():
-            return
+    def wait_for_beep(self, max_seconds: Optional[float] = None) -> str:
+        """An answering machine is playing its greeting: wait for the beep
+        that starts the recording. Returns "beep" once a beep has played and
+        ended; "silence" when there was none but the line has been quiet for
+        VOICEMAIL_SILENCE seconds after the greeting (some greetings have no
+        beep; a pause between sentences is shorter); "timeout" at max_seconds."""
+        max_seconds = max_seconds or VOICEMAIL_MAX_WAIT
+        start = time.time()
+        heard_greeting = False
+        quiet_since = time.time()
+        tone, beep_seen, after_beep_quiet = 0, False, 0
+        prev = (0, 0)
+        while self._answered() and time.time() - start < max_seconds:
+            pcm16 = self._frame_in()
+            rms = audioop.rms(pcm16, 2)
+            zc = zero_crossings(pcm16)
+            if is_tone_frame(rms, zc, prev):
+                tone += 1
+                if tone >= BEEP_FRAMES:
+                    beep_seen = True
+            else:
+                tone = 0
+            prev = (rms, zc)
+            if beep_seen and tone == 0:
+                after_beep_quiet = after_beep_quiet + 1 if rms < QUIET_RMS * 2 else 0
+                if after_beep_quiet >= 3:              # 60 ms after the beep: the machine is recording
+                    return "beep"
+            if rms > QUIET_RMS:
+                heard_greeting = True
+                quiet_since = time.time()
+            elif time.time() - quiet_since >= (VOICEMAIL_SILENCE if heard_greeting else VOICEMAIL_SILENCE + 0.5):
+                return "silence"
+        return "timeout" if self._answered() else "hung_up"
+
+    def leave_voicemail(self, text: str, detected_by: str = "greeting") -> None:
+        """An answering machine picked up: wait for the greeting to finish
+        and the beep, then leave `text` in full and record it on the call.
+        `detected_by`: how the machine was recognised (for the call record)."""
         self.ending = True
-        self.wait_quiet()
-        if self._answered():
-            self.audit.event("voicemail_left", text=text)
-            self.say(text, interruptible=False)
+        info = {"detected": True, "detected_by": detected_by, "at": _now_iso(), "left": False, "message": text or ""}
+        if not text:
+            info["skipped"] = "voicemail messages are switched off (Settings > Agent > Agents Setup)"
+            self.note("Answering machine detected. No voicemail message was left (switched off).")
+            self.save(voicemail=info)
+            return
+        if not self._answered():
+            self.save(voicemail={**info, "skipped": "the call ended before the message could be left"})
+            return
+        self.note("Answering machine detected. Waiting for the beep...")
+        how = self.wait_for_beep()
+        info["recording_started_by"] = how
+        self.audit.event("voicemail_beep", result=how)
+        if not self._answered():
+            info["skipped"] = "the machine hung up before the beep"
+            self.note("The answering machine ended the call before the message could be left.")
+            self.save(voicemail=info)
+            return
+        self.audit.event("voicemail_left", text=text, after=how)
+        self.log_line("agent", text, voicemail=True)
+        self.say(text, interruptible=False)
+        info.update(left=True, completed=self._answered())
+        if not info["completed"]:
+            info["note"] = "the machine ended the call during the message"
+        self.note("Voicemail message left." if info["completed"] else
+                  "Voicemail message started, but the machine ended the call before it finished.")
+        self.save(voicemail=info)
 
     def offer_callback(self, why: str, agent: Optional[dict] = None) -> dict:
         """No live agent can take the call: stay on the line, tell them the
@@ -1902,8 +2054,8 @@ class SipCallSession(threading.Thread):
         answer, when, said = "unclear", "", ""
         question = outbound_agents.callback_offer(agent)
         for _ in range(2):
-            barge = self.say(question)
-            said = self.listen(barge) if self._answered() else ""
+            barge = self.speak(question)
+            said = self.hear(barge)
             if not self._answered():
                 break
             answer, when = outbound_agents.callback_reply(said)
@@ -1916,25 +2068,25 @@ class SipCallSession(threading.Thread):
             message = self.take_message()
             self.ending = True
             if self._answered():
-                self.say(outbound_agents.MESSAGE_THANKS, interruptible=False)
+                self.speak(outbound_agents.MESSAGE_THANKS, interruptible=False)
             return {"status": "message", "reason": why, "message": message, "said": said, "when": ""}
         if answer == "no":
             self.ending = True
             if self._answered():
-                self.say(f"No problem at all. You're welcome to call us back during office hours, {hours}. "
+                self.speak(f"No problem at all. You're welcome to call us back during office hours, {hours}. "
                          "Thank you for your time, goodbye.", interruptible=False)
             return {"status": "callback_declined", "reason": why, "said": said}
         # Yes (or no clear answer: the team still calls them back). Agree a time inside office hours.
         if answer == "yes" and not when and self._answered():
-            barge = self.say(f"Of course. What day and time would suit you? We can call you {hours}.")
-            heard = self.listen(barge) if self._answered() else ""
+            barge = self.speak(f"Of course. What day and time would suit you? We can call you {hours}.")
+            heard = self.hear(barge)
             when = call_intents.callback_when(heard) if heard else ""
             said = (said + " " + heard).strip()
         due, moved = outbound_agents.callback_time(when, agent)
         if moved and self._answered():
-            barge = self.say(f"I'm sorry, that's outside our office hours, which are {hours}. "
+            barge = self.speak(f"I'm sorry, that's outside our office hours, which are {hours}. "
                              "What time within those hours would suit you?")
-            heard = self.listen(barge) if self._answered() else ""
+            heard = self.hear(barge)
             again = call_intents.callback_when(heard) if heard else ""
             if again:
                 when, said = again, (said + " " + heard).strip()
@@ -1945,7 +2097,7 @@ class SipCallSession(threading.Thread):
         if self._answered():
             first = (f"That's outside our office hours, so I've booked your call back for the next opening, {spoken}."
                      if moved else f"Lovely. I've booked a call back for {spoken}.")
-            self.say(first + " One of my colleagues will ring you then. Thank you for your time, goodbye.",
+            self.speak(first + " One of my colleagues will ring you then. Thank you for your time, goodbye.",
                      interruptible=False)
         return {"status": "callback", "when": spoken, "asked": when, "due_at": due.isoformat(),
                 "reason": why, "said": said}
@@ -2045,6 +2197,7 @@ class HoldAudio:
                     self.next_reassure = now + HOLD_REASSURE_SECONDS + len(spoken) / 8000.0
                     if spoken:
                         session.audit.event("hold_message", text=HOLD_REASSURE_LINE)
+                        session.log_line("agent", HOLD_REASSURE_LINE)
                 self.queue += (spoken + _tone([(0.4, ())]) if spoken else b"") + ringback()
             chunk = bytes(self.queue[:FRAME * 5])
             del self.queue[:FRAME * 5]
@@ -2052,6 +2205,48 @@ class HoldAudio:
             self.line_end = max(self.line_end, now) + len(chunk) / 8000.0
 MESSAGE_MAX_SECONDS = 90         # the longest message a caller may leave
 QUIET_RMS = 300                  # below this the line counts as quiet (the end of a voicemail greeting)
+
+# ---- answering machines ----
+
+MACHINE_WINDOW_SECONDS = 45      # how long into a call a voicemail greeting is still looked for
+VOICEMAIL_MAX_WAIT = 30.0        # longest wait for the greeting to end / the beep
+VOICEMAIL_SILENCE = 2.0          # quiet after the greeting that means "recording" when no beep is heard
+BEEP_FRAMES = 5                  # 100 ms of a steady tone is a beep (speech is never that steady)
+
+
+def zero_crossings(pcm16: bytes) -> int:
+    """How often 20 ms of audio crosses zero: twice the pitch of a pure tone."""
+    import array
+    s = array.array("h")
+    s.frombytes(pcm16[:len(pcm16) - len(pcm16) % 2])
+    return sum(1 for i in range(1, len(s)) if (s[i - 1] < 0) != (s[i] < 0))
+
+
+def is_tone_frame(rms: int, zc: int, prev: tuple) -> bool:
+    """A frame of a voicemail beep: loud, a pitch between ~300 and 2500 Hz
+    (12-100 crossings in 20 ms), and the same loudness and pitch as the frame
+    before (a voice wavers; a beep doesn't)."""
+    prms, pzc = prev
+    return (rms > QUIET_RMS * 2 and 12 <= zc <= 100 and pzc and abs(zc - pzc) <= 3
+            and prms and abs(rms - prms) <= 0.25 * max(rms, prms))
+
+
+TRANSFER_DETAIL_KEYS = ("from_agent", "started_at", "attempts", "resumed_by_ai", "failure_reason", "caller_hung_up")
+
+
+def transfer_failure(code: int, detail: str) -> str:
+    """A failed transfer attempt in a word: busy, no_answer, declined,
+    caller_hung_up or failed."""
+    d = (detail or "").lower()
+    if "hung up" in d:
+        return "caller_hung_up"
+    if code in (486, 600) or "busy" in d:
+        return "busy"
+    if code == 603 or "declin" in d:
+        return "declined"
+    if code in (408, 480, 487) or "no answer" in d or "not answered" in d:
+        return "no_answer"
+    return "failed"
 
 
 def _now_iso() -> str:

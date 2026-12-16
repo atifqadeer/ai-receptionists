@@ -24,7 +24,7 @@ def _seconds(a: Optional[str], b: Optional[str]) -> Optional[int]:
 
 def _last(transcript: list, agent: bool) -> str:
     for t in reversed(transcript or []):
-        if (t.get("role") == "agent") == agent and t.get("text"):
+        if t.get("role") != "system" and (t.get("role") == "agent") == agent and t.get("text"):
             return t["text"]
     return ""
 
@@ -44,7 +44,7 @@ def entries() -> list:
             "at": c.get("ended_at") or c.get("updated_at") or "",
             "talk_seconds": _seconds(c.get("answered_at"), c.get("ended_at")),
             "agent_last": _last(c.get("transcript"), True), "contact_last": _last(c.get("transcript"), False),
-            "turns": sum(1 for t in c.get("transcript") or [] if t.get("role") != "agent"),
+            "turns": sum(1 for t in c.get("transcript") or [] if t.get("role") not in ("agent", "system")),
         })
     for c in inbound.list_calls("inbound") + inbound.list_calls("outbound"):
         if c.get("status") != "hung_up":
@@ -55,7 +55,7 @@ def entries() -> list:
             "outcome": c.get("outcome") or "", "at": c.get("ended_at") or c.get("started_at") or "",
             "talk_seconds": _seconds(c.get("answered_at"), c.get("ended_at")),
             "agent_last": _last(c.get("transcript"), True), "contact_last": _last(c.get("transcript"), False),
-            "turns": sum(1 for t in c.get("transcript") or [] if t.get("role") != "agent"),
+            "turns": sum(1 for t in c.get("transcript") or [] if t.get("role") not in ("agent", "system")),
         })
     seen = {dnc.key(r["number"]) for r in rows}
     for k, h in holds.items():

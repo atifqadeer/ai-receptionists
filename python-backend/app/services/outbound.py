@@ -841,6 +841,7 @@ class CallConversation:
 You are phoning {name} about a {title} position. You have already opened the call with:
 "{self.opening()}"
 Listen to their answer and carry on from there.
+{self.previous_conversations()}
 
 THE JOB:
 {job}
@@ -864,6 +865,16 @@ RULES:
 - If asked, say honestly that you are an AI assistant. Their details are registered with {self.company}.
 - This is a short call: keep every answer to one or two sentences.
 """ + call_scripts.routing_rules("applicant", screening_inline=False, lookup=True) + call_rules.CONDUCT_RULES
+
+    _previous: Optional[str] = None
+
+    def previous_conversations(self) -> str:
+        """Earlier calls with this applicant's number (call_history), once per call."""
+        if self._previous is None:
+            from app.services import call_history
+            self._previous = call_history.prompt_context((self.call.get("applicant") or {}).get("phone") or "",
+                                                         self.call.get("id") or "")
+        return ("\n" + self._previous + "\n") if self._previous else ""
 
     def _voice_goal(self, name: str, title: str) -> str:
         if self.lead:
@@ -1112,6 +1123,7 @@ RULES:
                       + ". Never describe, suggest or offer roles outside this field"
                       + (f" (such as {_join(self.other_roles[:4])})" if self.other_roles else "")
                       + "; if the person asks about them, say the recruiter can discuss other kinds of roles separately.")
+        situation += self.previous_conversations()
         history = []
         for n in (self.call.get("notes") or [])[-3:]:
             history += [{"role": "user", "content": n.get("applicant", "")}, {"role": "assistant", "content": n.get("agent", "")}]
@@ -1310,7 +1322,8 @@ RULES:
         if asked and asked not in allowed:
             return (f"I'm sorry, I can only speak {language_settings.names(allowed)} on this call. {follow}",
                     False, "response")
-        decision = call_intents.detect(text, allow_voicemail=st.get("turns", 0) <= 2)
+        # The whole greeting of an answering machine (sent sentence by sentence), not just its first two.
+        decision = call_intents.detect(text, allow_voicemail=st.get("turns", 0) <= 4)
         # A plain "no" answers "Would you be interested in this position?"
         if decision is None and not interested and call_intents.is_bare_no(text):
             decision = "not_interested"
@@ -1322,7 +1335,10 @@ RULES:
                     "do-not-call list, so you won't be contacted again. Goodbye."), True, "decision"
         if decision == "voicemail":
             self.call["outcome"] = "voicemail"
-            return self.voicemail_line() or "Goodbye.", True, "decision"
+            return self.voicemail_line(), True, "decision"      # "" = voicemail messages switched off
+        if decision == "unreachable":
+            self.call["outcome"] = "unreachable"                 # a carrier announcement: nobody to talk to
+            return "", True, "decision"
         if decision == "wrong_number":
             self.call["outcome"] = "wrong_number"
             return ("I'm so sorry about that, I must have the wrong details. I'll update our records so you're not "
@@ -1782,6 +1798,9 @@ async def finish_call(call_id: str, status: str) -> None:
     if status == "completed" and outcome == "voicemail":
         status = "no_answer"            # an answering machine: try again later, like no answer
         changes.update(status=status, last_result="voicemail")
+    elif status == "completed" and outcome == "unreachable":
+        status = "no_answer"            # a carrier announcement ("switched off"): try again later
+        changes.update(status=status, last_result="unreachable")
     elif status == "completed" and outcome in call_intents.STATUS_FOR:
         changes["status"] = call_intents.STATUS_FOR[outcome]
     if outcome == "do_not_call":

@@ -106,6 +106,12 @@ DEFAULT_SETTINGS = {
     "crm_poll_minutes": 0,          # 0 = only when "Refresh data" is pressed
     "crm_id_field": "",             # the id is also sent under this name (e.g. applicant_id); always as contact_id
     "sip_domain": "",               # PBX domain for extensions: 1234 -> sip:1234@sip_domain
+    # Twilio / SignalWire / Telnyx: the provider's own answering-machine
+    # detection. The answer webhook then says whether a person or a machine
+    # picked up, and for a machine waits for the end of its greeting (the
+    # beep) before the voicemail message is played. SIP calls detect
+    # machines themselves (sip_dialer.wait_for_beep).
+    "answering_machine_detection": True,
     # Incoming calls: the agent registers this extension on the PBX and
     # answers every call to it (see app/services/inbound.py).
     "inbound": {},
@@ -404,6 +410,19 @@ async def test_connection(settings: dict) -> dict:
         return {"ok": False, "message": f"Could not reach {PROVIDERS[pid]['name']}: {e}"}
 
 
+def _amd_fields(settings: dict) -> dict:
+    """Twilio-style answering-machine detection: wait for the end of a
+    machine's greeting (its beep) before requesting the answer URL, which
+    then gets AnsweredBy = human / machine_end_beep / machine_end_silence /
+    machine_end_other / fax / unknown."""
+    if not settings.get("answering_machine_detection", True):
+        return {}
+    return {"MachineDetection": "DetectMessageEnd", "MachineDetectionTimeout": "30"}
+
+
+MACHINE_ANSWERS = ("machine_end_beep", "machine_end_silence", "machine_end_other", "machine_start")
+
+
 async def place_call(settings: dict, to_number: str, call_id: str) -> str:
     """Start an outbound call. The provider then requests
     {public_url}/webhooks/voice/answer?cid=... when the call is answered.
@@ -440,6 +459,7 @@ async def place_call(settings: dict, to_number: str, call_id: str) -> str:
             data = {"To": dial_to, "From": from_number, "Url": answer_url, "Method": "POST",
                     "StatusCallback": status_url, "StatusCallbackMethod": "POST", "Timeout": "30",
                     "TimeLimit": str(limit),
+                    **_amd_fields(settings),
                     # a list value is sent as one form field per event
                     "StatusCallbackEvent": ["initiated", "ringing", "answered", "completed"]}
             r = await client.post(api + "/Calls.json", data=data, auth=auth)
@@ -451,7 +471,7 @@ async def place_call(settings: dict, to_number: str, call_id: str) -> str:
                 f"https://api.telnyx.com/v2/texml/calls/{creds['texml_app_id']}",
                 headers={"Authorization": f"Bearer {creds['api_key']}"},
                 json={"To": dial_to, "From": from_number, "Url": answer_url, "UrlMethod": "POST",
-                      "StatusCallback": status_url, "StatusCallbackMethod": "POST"},
+                      "StatusCallback": status_url, "StatusCallbackMethod": "POST", **_amd_fields(settings)},
             )
             if r.status_code >= 300:
                 raise TelephonyError(f"Telnyx error {r.status_code}: {r.text[:300]}")

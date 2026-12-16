@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { telephonyApi, InboundCall, InboundCallDetail, InboundStats, InboundStatus } from '../utils/outboundApi';
+import { SystemNote, TransferDetails, VoicemailDetails, PreviousConversations, Badge, transferBadge, voicemailBadge } from './CallRecordParts';
 import { STATUS_STYLE as SHARED_STYLE, ENDED_TALKING, statusLabel } from '../utils/callStatus';
 import { tz, startOfTodayMs } from '../utils/time';
 
@@ -46,8 +47,10 @@ function describe(e: any): string {
 function toCsv(calls: InboundCall[]) {
   const q = (v: string) => `"${(v || '').replace(/"/g, '""')}"`;
   const rows = calls.map((c) => [c.started_at, c.caller_number, c.caller_name, c.extension, statusLabel(c.status),
-    mmss(seconds(c)), c.ended_by || '', c.transcript.map((m) => `${m.role === 'agent' ? 'Agent' : 'Caller'}: ${m.text}`).join(' | ')].map(String).map(q).join(','));
-  return ['Started,Caller number,Caller name,Extension,Status,Duration,Ended by,Transcript', ...rows].join('\n');
+    mmss(seconds(c)), c.ended_by || '', c.agent_name || '', transferBadge(c.transfer)?.text || '',
+    c.transfer?.failure_reason || '', voicemailBadge(c.voicemail)?.text || '',
+    c.transcript.map((m) => `${m.role === 'agent' ? 'Agent' : m.role === 'system' ? 'System' : 'Caller'}: ${m.text}`).join(' | ')].map(String).map(q).join(','));
+  return ['Started,Caller number,Caller name,Extension,Status,Duration,Ended by,Agent,Transfer,Transfer failure,Voicemail,Transcript', ...rows].join('\n');
 }
 
 export default function InboundCalls() {
@@ -208,7 +211,10 @@ export default function InboundCalls() {
                       <span className="text-sm text-white truncate">{who(c)}</span>
                       <span className={`ml-auto text-[11px] px-2 py-0.5 rounded-full ${STATUS_STYLE[c.status] || ''}`}>{statusLabel(c.status)}</span>
                     </div>
-                    <div className="text-xs text-gray-500 mt-0.5">{fmtTime(c.started_at)} · {mmss(seconds(c))}</div>
+                    <div className="text-xs text-gray-500 mt-0.5">{fmtTime(c.started_at)} · {mmss(seconds(c))}{c.agent_name ? ` · ${c.agent_name}` : ''}</div>
+                    {(c.transfer || c.voicemail?.detected) && (
+                      <div className="flex gap-1.5 mt-1 flex-wrap"><Badge b={transferBadge(c.transfer)} /><Badge b={voicemailBadge(c.voicemail)} /></div>
+                    )}
                     <div className="text-xs text-gray-400 mt-1 truncate">
                       {c.transcript.find((m) => m.role === 'caller')?.text || 'No words from the caller'}
                     </div>
@@ -236,6 +242,8 @@ export default function InboundCalls() {
                   <div className="text-lg font-semibold text-white">{who(selectedCall)}</div>
                   <div className="text-xs text-gray-400">
                     Called extension {selectedCall.extension} · {fmtTime(selectedCall.started_at)}
+                    {selectedCall.ended_at && <> – {new Date(selectedCall.ended_at).toLocaleTimeString([], tz())}</>}
+                    {selectedCall.agent_name && <> · answered by {selectedCall.agent_name}</>}
                   </div>
                   {callsFromSameNumber > 1 && (
                     <button onClick={() => { setQuery(selectedCall.caller_number); setStatus('all'); setRange('all'); }}
@@ -261,6 +269,18 @@ export default function InboundCalls() {
                   </div>
                 ))}
               </div>
+
+              {(selectedCall.transfer || selectedCall.voicemail?.detected || selectedCall.message) && (
+                <div className="space-y-2">
+                  <TransferDetails t={selectedCall.transfer} />
+                  <VoicemailDetails v={selectedCall.voicemail} />
+                  {selectedCall.message && (
+                    <div className="rounded-xl border border-gray-800 bg-gray-900/60 p-3 text-xs text-gray-300">
+                      <i className="fa-solid fa-envelope text-violet-300 mr-1.5"></i><strong>Message for the team:</strong> {selectedCall.message}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {selectedCall.error && (
                 <div className="text-sm text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{selectedCall.error}</div>
@@ -290,7 +310,7 @@ export default function InboundCalls() {
                 <h4 className="text-sm font-medium text-gray-300 mb-2">Transcript</h4>
                 <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
                   {selectedCall.transcript.length === 0 && <p className="text-xs text-gray-500">Nothing was said.</p>}
-                  {selectedCall.transcript.map((m, i) => (
+                  {selectedCall.transcript.map((m, i) => m.role === 'system' ? <SystemNote key={i} text={m.text} /> : (
                     <div key={i} className={`flex ${m.role === 'agent' ? 'justify-start' : 'justify-end'}`}>
                       <div className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${m.role === 'agent' ? 'bg-violet-600/20 text-violet-100' : 'bg-gray-800 text-gray-100'}`}>
                         <div className="text-[11px] opacity-60 mb-0.5">
@@ -303,6 +323,9 @@ export default function InboundCalls() {
                   ))}
                 </div>
               </div>
+
+              {/* Earlier calls with the same number (incoming and outgoing), for whoever takes this call */}
+              <PreviousConversations number={selectedCall.caller_number} exclude={selectedCall.id} />
 
               {/* Timeline */}
               <div>

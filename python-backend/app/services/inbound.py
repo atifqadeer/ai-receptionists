@@ -473,7 +473,21 @@ class InboundCallSession(SipCallSession):
                            "outcome interested (the call is transferred for you: don't say goodbye).")
         if situation:
             prompt += "\n\nTHIS CALL:\n" + situation
+        history = self._history_context()
+        if history:
+            prompt += "\n\n" + history
         return self.agent._build_system_prompt(call_info=prompt.strip(), max_len=max_len)
+
+    _history: Optional[str] = None
+
+    def _history_context(self) -> str:
+        """Earlier conversations with this number (call_history), looked up once per call."""
+        if self._history is None:
+            from app.services import call_history
+            self._history = call_history.prompt_context(self.caller_number, self.call_id)
+            if self._history:
+                self.audit.event("previous_conversations", found=self._history.count("\n- ") + 1)
+        return self._history
 
     def _transfer_on_interest(self) -> bool:
         """Make Outbound Call: put interested people through to the agent's live agents."""
@@ -607,6 +621,7 @@ class InboundCallSession(SipCallSession):
         "wrong_number": "I'm so sorry about that, I must have the wrong number. Have a good day. Goodbye.",
         "abusive": "I'm sorry you feel that way. I'll end the call here. Goodbye.",
         "voicemail": "",
+        "unreachable": "",
         "callback": "",
     }
     # Inbound: the caller rang us, so only these end the call (and "not
@@ -616,7 +631,7 @@ class InboundCallSession(SipCallSession):
 
     def _decision(self, heard: str, turn_no: int, greeting: str) -> "tuple | None":
         """(outcome, what to say) when the caller has decided, else None."""
-        decision = call_intents.detect(heard, allow_voicemail=self.DIRECTION == "outbound" and turn_no <= 2)
+        decision = call_intents.detect(heard, allow_voicemail=self.DIRECTION == "outbound" and self.in_machine_window(turn_no))
         if decision is None and turn_no == 1 and self.DIRECTION == "outbound" and call_intents.is_bare_no(heard) \
                 and re.search(r"\b(interested|looking)\b", greeting.lower()):
             decision = "not_interested"      # "no" to "are you looking for a new role?"
@@ -766,6 +781,9 @@ class InboundCallSession(SipCallSession):
                   "agent_id": (self.out_agent or {}).get("id"), "agent_name": (self.out_agent or {}).get("name")}
         _add_call(record)
         _live[self.call_id] = self
+        self.transcript = transcript
+        self.save_transcript = lambda: _update_call(self.call_id, transcript=transcript)
+        self.save_fields = lambda **changes: _update_call(self.call_id, **changes)
         logger.info(f"{self.DIRECTION.title()}: call {'to' if outgoing else 'from'} {self.caller_number} {self.caller_name!r}")
         final = "failed"
         link = None
@@ -779,6 +797,7 @@ class InboundCallSession(SipCallSession):
                 return
             self.audit.answered()
             self.clock = time.time()
+            self.answered_at = self.clock
             _update_call(self.call_id, status="in_progress", answered_at=_now())
             self.whisper_prompt = (f"A caller phones {cfg.company_name} and asks the receptionist about the company, "
                                    "its services, prices, opening hours, appointments and jobs.")
@@ -843,7 +862,10 @@ class InboundCallSession(SipCallSession):
                     outcome, said = decided
                     self._record_decision(outcome, heard)
                     if outcome == "voicemail":
-                        self.leave_voicemail(said)      # after the greeting and beep
+                        self.leave_voicemail(said, detected_by="greeting words")   # after the greeting and beep
+                    elif outcome == "unreachable":
+                        self.ending = True
+                        self.note("Carrier announcement: the number can't be reached right now.")
                     elif said:
                         turn(said, end=True)
                     break
@@ -888,7 +910,9 @@ class InboundCallSession(SipCallSession):
             if self.caller_transfer and not self.transfer_request and self._answered() and not self.hangup_requested:
                 self._put_through(turn, line=None)
             elif agent_done and getattr(self, "outcome", None) == "voicemail" and self._answered():
-                self.leave_voicemail(self._voicemail_line())
+                self.leave_voicemail(self._voicemail_line(), detected_by="greeting words (voice agent)")
+            elif agent_done and getattr(self, "outcome", None) == "unreachable":
+                self.note("Carrier announcement: the number can't be reached right now.")
             # The dashboard's Transfer button (stops the Voice Agent / the loop above).
             elif (agent_done and not self.transfer_request and getattr(self, "outcome", None) == "interested"
                     and self._transfer_on_interest() and self._answered() and not self.hangup_requested):
@@ -941,7 +965,7 @@ class InboundCallSession(SipCallSession):
             elif final == "completed" and not self.we_hung_up and not self.ending and not self.hangup_requested:
                 final = "hung_up"          # the other person put the phone down mid-conversation
                 self.audit.event("hung_up", by="caller")
-            said = next((t.get("text", "") for t in reversed(transcript or []) if t.get("role") != "agent"), "")
+            said = next((t.get("text", "") for t in reversed(transcript or []) if t.get("role") not in ("agent", "system")), "")
             call_rules.after_call(self.caller_number, final, self.call_id, self.caller_name, said,
                                   "dial pad" if self.DIRECTION == "outbound" else "inbound call")
             _update_call(self.call_id, status=final, ended_at=_now(), transcript=transcript,
@@ -1028,7 +1052,8 @@ class DialedCallSession(InboundCallSession):
             self._rebuttal_obj = lead_campaign.Rebuttal(lead_campaign.get(), fill)
         return self._rebuttal_obj
 
-    DECISIONS = ("do_not_call", "abusive", "wrong_number", "not_interested", "end_call", "voicemail", "callback")
+    DECISIONS = ("do_not_call", "abusive", "wrong_number", "not_interested", "end_call", "voicemail", "unreachable",
+                 "callback")
 
     def _adapt(self, reply: str) -> str:
         # The receptionist's lines are written for people who rang us.
