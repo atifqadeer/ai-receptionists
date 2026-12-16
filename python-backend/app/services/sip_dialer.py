@@ -1160,6 +1160,9 @@ class SipCallSession(threading.Thread):
         # Speaking and listening stop at once, and the call loop puts them through.
         self.transfer_request = None
         self.caller_transfer = False     # the other person asked for a live agent (Voice Agent)
+        # The caller has been told to hold for a colleague (so the transfer
+        # doesn't say it twice; if not, transfer_to_live_agent says it).
+        self.transfer_announced = False
 
     # Run a coroutine of the call store on the main loop and wait for it.
     def _store(self, coro):
@@ -1223,6 +1226,8 @@ class SipCallSession(threading.Thread):
             return None
         self.audit.event("agent_speaks", text=text, spoken=spoken if spoken != text else None, engine=speech.engine, first_audio_seconds=speech.first_seconds,
                          interruptible=interruptible, listen_lag=round(time.time() - self.clock, 2))
+        if HOLD_LINE_RE.search(text):
+            self.transfer_announced = True
         rec = new_recognizer()
         resample, heard, loud, peak, ignored, confs = None, "", 0, 0, "", []
         recent = deque(maxlen=150)  # the last 3 s from the line: the start of an interruption
@@ -1715,6 +1720,7 @@ class SipCallSession(threading.Thread):
         to try first (chosen with the dashboard's Transfer button)."""
         from app.services import outbound_agents
         self.ending = True
+        self._announce_transfer()
         tried, failed = (), []
         for _ in agent["extensions"]:
             ext = outbound_agents.take_extension(agent, skip=tried, prefer="" if tried else prefer)
@@ -1745,7 +1751,8 @@ class SipCallSession(threading.Thread):
             if not self._answered():
                 break                              # the other side has gone
             if any(e["id"] not in tried for e in outbound_agents.available_extensions(agent)):
-                self.say("Sorry, that line is busy. Let me try another colleague.", interruptible=False)
+                self.say("I'm sorry, that colleague is busy at the moment. Let me try someone else for you, "
+                         "please stay on the line.", interruptible=False)
         why = "no live agent was free (all busy, full or outside office hours)"
         if failed:
             why = "no live agent could take the call (" + "; ".join(failed) + ")"
@@ -1766,7 +1773,9 @@ class SipCallSession(threading.Thread):
             return None, f"could not ring it ({e})", 0
         self.audit.event("live_agent_ringing", target=target)
         end = time.time() + TRANSFER_RING_SECONDS
+        hold = HoldAudio(self.settings)       # the caller hears ringback, not silence
         while True:
+            hold.play(self)
             state = consult.state
             if state == CallState.ANSWERED:
                 return consult, "answered", 200
@@ -1789,7 +1798,23 @@ class SipCallSession(threading.Thread):
                     except Exception:
                         pass
                 return None, "the caller hung up" if gone else "no answer", 0 if gone else 408
-            time.sleep(0.2)
+            if self._answered():
+                self._frame_in()               # paces the loop (20 ms) and keeps the line drained
+            else:
+                time.sleep(0.02)
+
+    def _announce_transfer(self) -> None:
+        """Before a colleague's phone rings: tell the caller what's happening
+        (unless the agent just did) and play a short beep, so the line never
+        just goes quiet."""
+        if not self._answered():
+            return
+        if not self.transfer_announced:
+            self.say(TRANSFER_HOLD_LINE, interruptible=False)
+            self.transfer_announced = True
+        if self._answered():
+            self.audit.event("transfer_beep")
+            _play_now(self, transfer_beep())
 
     def _connect_live_agent(self, target: str) -> tuple:
         """Put the caller through to `target` only once someone answers
@@ -1929,6 +1954,102 @@ class SipCallSession(threading.Thread):
 # ---- leaving / taking messages ----
 
 TRANSFER_RING_SECONDS = 25      # how long a live agent's extension rings before we take the caller back
+
+# ---- what the caller hears during a transfer ----
+
+TRANSFER_HOLD_LINE = ("Thank you. I'm connecting you to one of my colleagues now, "
+                      "please stay on the line for just a moment.")
+HOLD_REASSURE_LINE = "Thank you for holding. I'm still connecting you, it won't be long."
+HOLD_REASSURE_SECONDS = 10.0     # ringback between reassurances
+TONE_LEVEL = 0.12                # tone loudness (0-1 of full scale): clearly audible, never harsh
+# The agent's line already told them to hold (so it isn't said twice).
+HOLD_LINE_RE = re.compile(r"\b(hold the line|please hold|stay on the line|put(ting)? you through|"
+                          r"connect(ing)? you|transfer(ring)? you)\b", re.I)
+
+
+def _tone(parts: list) -> bytes:
+    """[(seconds, (hz, ...)), ...] as 8 kHz µ-law; no frequencies = silence.
+    Each tone fades in and out over 8 ms so it doesn't click."""
+    import math
+    pcm = bytearray()
+    for seconds, freqs in parts:
+        n = int(seconds * 8000)
+        ramp = min(64, n // 2)
+        for i in range(n):
+            v = 0.0
+            if freqs:
+                v = sum(math.sin(2 * math.pi * f * i / 8000) for f in freqs) / len(freqs)
+                v *= min(1.0, i / ramp if ramp else 1, (n - i) / ramp if ramp else 1)
+            pcm += int(v * TONE_LEVEL * 32767).to_bytes(2, "little", signed=True)
+    return audioop.lin2ulaw(bytes(pcm), 2)
+
+
+_tones: dict = {}
+
+
+def transfer_beep() -> bytes:
+    """A short two-note chime: the transfer has started."""
+    if "beep" not in _tones:
+        _tones["beep"] = _tone([(0.15, (880,)), (0.05, ()), (0.22, (1175,)), (0.3, ())])
+    return _tones["beep"]
+
+
+def ringback() -> bytes:
+    """One cycle of a gentle double ring (400+450 Hz), as callers expect
+    to hear while a phone rings."""
+    if "ring" not in _tones:
+        _tones["ring"] = _tone([(0.4, (400, 450)), (0.2, ()), (0.4, (400, 450)), (2.0, ())])
+    return _tones["ring"]
+
+
+def _play_now(session, audio: bytes) -> None:
+    """Play `audio` to the end (or until the caller hangs up)."""
+    pos, line_end = 0, time.time()
+    while session._answered():
+        now = time.time()
+        while pos < len(audio) and line_end < now + PLAY_AHEAD:
+            chunk = audio[pos:pos + FRAME * 5]
+            session._write(chunk)
+            pos += len(chunk)
+            line_end = max(line_end, now) + len(chunk) / 8000.0
+        if pos >= len(audio) and now > line_end:
+            return
+        session._frame_in()
+
+
+class HoldAudio:
+    """While a colleague's phone rings: ringback, and every
+    HOLD_REASSURE_SECONDS a short "thank you for holding". play() is called
+    in the ring loop and keeps the line fed a little ahead."""
+
+    def __init__(self, settings: dict):
+        self.line_end = time.time()
+        self.next_reassure = time.time() + HOLD_REASSURE_SECONDS
+        self.queue = bytearray(ringback())
+        try:
+            self.reassure = Speech(HOLD_REASSURE_LINE, settings.get("language") or "en-GB",
+                                   settings.get("voice") or "")
+        except Exception as e:
+            logger.debug(f"SIP: hold message not prepared: {e}")
+            self.reassure = None
+
+    def play(self, session) -> None:
+        if not session._answered():
+            return
+        now = time.time()
+        while self.line_end < now + PLAY_AHEAD:
+            if not self.queue:
+                spoken = b""
+                if self.reassure is not None and now >= self.next_reassure and self.reassure.done.is_set():
+                    spoken = self.reassure.audio()
+                    self.next_reassure = now + HOLD_REASSURE_SECONDS + len(spoken) / 8000.0
+                    if spoken:
+                        session.audit.event("hold_message", text=HOLD_REASSURE_LINE)
+                self.queue += (spoken + _tone([(0.4, ())]) if spoken else b"") + ringback()
+            chunk = bytes(self.queue[:FRAME * 5])
+            del self.queue[:FRAME * 5]
+            session._write(chunk)
+            self.line_end = max(self.line_end, now) + len(chunk) / 8000.0
 MESSAGE_MAX_SECONDS = 90         # the longest message a caller may leave
 QUIET_RMS = 300                  # below this the line counts as quiet (the end of a voicemail greeting)
 

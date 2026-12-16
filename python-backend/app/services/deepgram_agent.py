@@ -27,6 +27,7 @@ Standard way, and "dropped" when the connection broke mid-call.
 
 import audioop
 import json
+import re
 import threading
 import time
 from typing import Callable, Optional
@@ -75,7 +76,11 @@ PHONE CALL RULES (this is a live phone call, everything you write is spoken alou
 - If they ask to be called back later: ask when (if they didn't say), then call end_call with outcome callback
   and callback_when.
 - If they ask to speak to a real person, a human, a live agent, a manager, a recruiter or to be transferred:
-  call transfer_call straight away and follow what it returns. Never say you can't transfer them.
+  call transfer_call straight away and follow what it returns. Never say you can't transfer them. When it
+  goes ahead, tell them warmly that you are connecting them and to stay on the line; never go quiet without
+  telling them what is happening.
+- Sound like an experienced professional: acknowledge what they said, answer clearly, one question at a time,
+  use their name naturally, stay calm and courteous, and always say what happens next.
 - If they want to leave a message for the team: let them say it, then call take_message with it.
 - An answering machine or voicemail greeting: call end_call with outcome voicemail straight away and say
   nothing (the voicemail message is left for you).
@@ -91,6 +96,11 @@ def _refuses_speed(why: str) -> bool:
 
 
 TRANSFER_BACKUP_WAIT = 3.0   # seconds after "put me through" before we transfer if the LLM hasn't
+TRANSFER_LINE = ("Of course. I'm connecting you to one of my colleagues now, "
+                 "please stay on the line for just a moment.")
+# As sip_dialer.HOLD_LINE_RE: the caller has been told to hold.
+_HOLD_LINE = re.compile(r"\b(hold the line|please hold|stay on the line|put(ting)? you through|"
+                        r"connect(ing)? you|transfer(ring)? you)\b", re.I)
 
 
 def enabled() -> bool:
@@ -487,8 +497,8 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
                 content = "It could not be saved: ask them to call the office instead."
         elif name == "transfer_call":
             why = transfer(str(args.get("reason") or last_user["text"]))
-            content = ("Say exactly: \"Of course, let me put you through to one of my colleagues now. Please hold "
-                       "the line.\" Then say nothing more." if not why else
+            content = (f"Say exactly: \"{TRANSFER_LINE}\" Then say nothing more: the caller will hear a short "
+                       "tone and ringing while the colleague picks up." if not why else
                        f"Nobody can take the call right now ({why}). Do not end the call. Apologise, tell them our "
                        "office hours, and ask if they'd like a colleague to call them back during those hours. If yes, "
                        "ask what day and time suits them; if they pick a time outside office hours, explain and ask "
@@ -545,6 +555,8 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
                 transcript.append({"role": role, "text": text})
             if role == "agent":
                 audit.event("agent_speaks", text=text, engine="deepgram-agent")
+                if _HOLD_LINE.search(text):
+                    session.transfer_announced = True    # the transfer doesn't say it again
             else:
                 heard = transcript[-1]["text"]
                 last_user["text"] = heard
@@ -645,8 +657,7 @@ def converse(session, *, prompt: str, greeting: str, transcript: list, save: Cal
                 # They asked for a person and the LLM didn't put them through.
                 why = transfer("asked for a person")
                 link.send_json({"type": "InjectAgentMessage", "message":
-                                "Of course, let me put you through to one of my colleagues now. Please hold the line."
-                                if not why else
+                                TRANSFER_LINE if not why else
                                 "I'm sorry, none of my colleagues can take the call right now. Would you like one of "
                                 "them to call you back, or would you like to leave a message?"})
                 st["last_activity"] = now

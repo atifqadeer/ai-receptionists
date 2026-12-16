@@ -2,7 +2,7 @@
 // (backend telephony settings `timezone`, default Europe/London). Every
 // date and time on screen is shown in this zone, not the zone of the PC
 // the browser runs on, so screens agree with the backend's calling hours,
-// Call Rules, Dashboard and Analytics.
+// Call Rules and the Dashboard.
 
 const DEFAULT_TZ = 'Europe/London';
 const KEY = 'app-timezone';

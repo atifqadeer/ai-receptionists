@@ -249,7 +249,7 @@ export default function VoipSettings({ section }: { section: VoipSection }) {
             <datalist id="iana-timezones">
               {((Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? []).map((z) => <option key={z} value={z} />)}
             </datalist>
-            <p className="text-xs text-gray-500 mt-1">Calling hours, Call Rules, the Dashboard, Analytics and every date and time shown in the app use this zone.</p>
+            <p className="text-xs text-gray-500 mt-1">Calling hours, Call Rules, the Dashboard and every date and time shown in the app use this zone.</p>
           </div>
         </div>
         <div>

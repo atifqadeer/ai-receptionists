@@ -4,7 +4,6 @@ import Dashboard from './components/Dashboard';
 import RealCallSimulator from './components/RealCallSimulator';
 import OutboundCalls from './components/OutboundCalls';
 import InboundCalls from './components/InboundCalls';
-import Analytics from './components/Analytics';
 import SettingsHub from './components/SettingsHub';
 import WebsiteChat from './components/WebsiteChat';
 import DncList from './components/DncList';
@@ -19,7 +18,7 @@ import { appTimeZone, setAppTimeZone } from './utils/time';
 import { AuthUser, signOut, can, isSuperAdmin } from './utils/auth';
 import { TourProvider, useTour } from './tour/TourProvider';
 
-type Page = 'dashboard' | 'webchat' | 'realcall' | 'jobcalls' | 'followups' | 'dnc' | 'notinterested' | 'hungup' | 'referrals' | 'inbound' | 'analytics' | 'settings' | 'users';
+type Page = 'dashboard' | 'webchat' | 'realcall' | 'jobcalls' | 'followups' | 'dnc' | 'notinterested' | 'hungup' | 'referrals' | 'inbound' | 'settings' | 'users';
 
 // Green dot with a heartbeat ring: there are unread chat messages.
 function UnreadDot({ className = '' }: { className?: string }) {
@@ -133,7 +132,6 @@ function App({ user }: { user: AuthUser }) {
 
   const allNavItems: { id: Page; label: string; icon: string }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-chart-line' },
-    { id: 'analytics', label: 'Analytics', icon: 'fa-chart-bar' },
     { id: 'webchat', label: 'Chat', icon: 'fa-comments' },
     { id: 'realcall', label: 'Make Outbound Call', icon: 'fa-phone-volume' },
     { id: 'inbound', label: 'Inbound Calls', icon: 'fa-headset' },
@@ -177,7 +175,6 @@ function App({ user }: { user: AuthUser }) {
       case 'followups': return <FollowUpsList />;
       case 'inbound': return <InboundCalls />;
       case 'webchat': return <WebsiteChat />;
-      case 'analytics': return <Analytics />;
       case 'settings': return <SettingsHub />;
       case 'users': return <UsersPermissions me={user} />;
       default: return <Dashboard />;
@@ -274,7 +271,7 @@ function App({ user }: { user: AuthUser }) {
                currentPage}
             </h2>
             <p className="text-sm text-gray-400">
-              {currentPage === 'dashboard' && 'Overview of your AI receptionist performance'}
+              {currentPage === 'dashboard' && 'Live overview, trends, outcomes and the full call log'}
               {currentPage === 'realcall' && 'Dial any number for the AI agent to call, or test it in your browser'}
               {currentPage === 'webchat' && 'Website chat conversations by visitor email, a test chat with your agent, and the widget for your site'}
               {currentPage === 'inbound' && 'Every call the agent answered on your inbound extension: transcripts, recordings and history'}
@@ -284,7 +281,6 @@ function App({ user }: { user: AuthUser }) {
               {currentPage === 'hungup' && 'Calls where the contact put the phone down before the agent finished'}
               {currentPage === 'referrals' && 'People that applicants referred on job calls, and the reward for each'}
               {currentPage === 'followups' && 'Callback and meeting requests from chat and calls: who asked, when for, and what happens next'}
-              {currentPage === 'analytics' && 'View call history and performance metrics'}
               {currentPage === 'settings' && 'Agent, calling, automation and system settings in one place'}
               {currentPage === 'users' && 'Add users and choose which menu items each of them can open'}
             </p>

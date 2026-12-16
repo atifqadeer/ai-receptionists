@@ -63,7 +63,6 @@ ROLES = (SUPER_ADMIN, USER)
 # plus the "Download Database" button.
 PERMISSIONS = [
     {"key": "dashboard", "label": "Dashboard"},
-    {"key": "analytics", "label": "Analytics"},
     {"key": "webchat", "label": "Chat"},
     {"key": "realcall", "label": "Make Outbound Call"},
     {"key": "inbound", "label": "Inbound Calls"},
@@ -175,7 +174,8 @@ def _insert(email: str, name: str, role: str, password_hash: str, permissions: O
 
 def _clean_permissions(perms) -> list:
     """Only known permission keys, once each, in menu order."""
-    wanted = {str(p) for p in (perms or [])}
+    # "analytics" was its own page before it became part of the Dashboard.
+    wanted = {"dashboard" if str(p) == "analytics" else str(p) for p in (perms or [])}
     return [k for k in ALL_PERMISSIONS if k in wanted]
 
 
@@ -405,7 +405,7 @@ _PAGE_API = [
     ("/api/users", SUPER_ADMIN),
     ("/api/backup", "backup"),
     ("/api/dashboard", "dashboard"),
-    ("/api/analytics", "analytics"),
+    ("/api/analytics", "dashboard"),      # Analytics is part of the Dashboard page
     ("/api/outbound/dnc", "dnc"),
     ("/api/outbound/not-interested", "notinterested"),
     ("/api/outbound/hung-up", "hungup"),
