@@ -166,6 +166,12 @@ def _load() -> list:
     return []
 
 
+def _load_for_write() -> list:
+    """The job calls, for a change that is saved back. A failed read raises
+    instead of giving [], which the save would take as "every call was deleted"."""
+    return store.load_list("outbound_calls")
+
+
 def _save(calls: list) -> None:
     store.save_list("outbound_calls", calls)
 
@@ -184,7 +190,7 @@ async def update_call(call_id: str, **changes) -> Optional[dict]:
     if changes.get("outcome_said"):
         changes["outcome_said"] = call_rules.redact(changes["outcome_said"])
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         for c in calls:
             if c["id"] == call_id:
                 c.update(changes)
@@ -234,7 +240,7 @@ async def add_records(records: list, source: str, campaign: str = "", lead_campa
     added, skipped, rejected = [], [], []
     batch = f"{source}|{_now()}"
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         for i, rec in enumerate(records, start=1):
             phone = telephony.normalize_phone(rec.get("phone", ""), settings["default_country_code"])
             if not phone or not rec.get("job_title"):
@@ -419,7 +425,7 @@ async def _fill_missing_ids(items: list, cc: str) -> int:
         return 0
     filled = 0
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         for c in calls:
             rec = found.get((c["applicant"].get("phone"), (c["job"].get("job_title") or "").lower()))
             if not rec:
@@ -527,7 +533,7 @@ async def _maybe_pull_crm() -> None:
 
 async def delete_call(call_id: str) -> bool:
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         kept = [c for c in calls if c["id"] != call_id]
         if len(kept) == len(calls):
             return False
@@ -566,7 +572,7 @@ async def recover_orphaned_calls() -> int:
     now = datetime.now(timezone.utc)
     fixed = []
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         for c in calls:
             if not _orphaned(c, now):
                 continue
@@ -595,7 +601,7 @@ async def delete_calls(call_ids: list) -> dict:
     kept (hang up first)."""
     wanted = {str(i) for i in call_ids or []}
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         live = [c["id"] for c in calls if c["id"] in wanted and c.get("status") in LIVE_STATUSES]
         kept = [c for c in calls if c["id"] not in wanted or c["id"] in live]
         removed = len(calls) - len(kept)
@@ -612,7 +618,7 @@ async def request_dial(call_ids: Optional[list] = None, agent_id: Optional[str] 
     leave each call's choice as it is)."""
     n = 0
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         for c in calls:
             if (call_ids is None or c["id"] in call_ids) and c["status"] in ("queued", "no_answer", "busy", "failed", "hung_up", "callback"):
                 c["status"] = "queued"
@@ -1870,7 +1876,7 @@ async def _mark_do_not_call(call: dict) -> None:
     except Exception as e:
         logger.warning(f"Could not add {phone} to the Do Not Call list: {e}")
     async with _lock:
-        calls = _load()
+        calls = _load_for_write()
         stopped = 0
         for c in calls:
             if c["id"] != call["id"] and c["status"] == "queued" and dnc.key(c["applicant"]["phone"]) == dnc.key(phone):

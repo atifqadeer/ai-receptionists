@@ -12,13 +12,14 @@ import NotInterestedList from './components/NotInterestedList';
 import HungUpList from './components/HungUpList';
 import FollowUpsList from './components/FollowUpsList';
 import ReferralsList from './components/ReferralsList';
+import UsersPermissions from './components/UsersPermissions';
 import { API_BASE } from './utils/agentApi';
 import { telephonyApi } from './utils/outboundApi';
 import { appTimeZone, setAppTimeZone } from './utils/time';
-import { AuthUser, signOut } from './utils/auth';
+import { AuthUser, signOut, can, isSuperAdmin } from './utils/auth';
 import { TourProvider, useTour } from './tour/TourProvider';
 
-type Page = 'dashboard' | 'webchat' | 'realcall' | 'jobcalls' | 'followups' | 'dnc' | 'notinterested' | 'hungup' | 'referrals' | 'inbound' | 'analytics' | 'settings';
+type Page = 'dashboard' | 'webchat' | 'realcall' | 'jobcalls' | 'followups' | 'dnc' | 'notinterested' | 'hungup' | 'referrals' | 'inbound' | 'analytics' | 'settings' | 'users';
 
 // Green dot with a heartbeat ring: there are unread chat messages.
 function UnreadDot({ className = '' }: { className?: string }) {
@@ -70,6 +71,7 @@ function HelpMenu() {
 
 function App({ user }: { user: AuthUser }) {
   const [currentPage, setCurrentPage] = useState<Page>('dashboard');
+  const canChat = can(user, 'webchat');
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [downloading, setDownloading] = useState(false);
@@ -87,6 +89,7 @@ function App({ user }: { user: AuthUser }) {
   // Unread website chat messages, for the pulsing dot on "Chat" in the menu.
   const [chatUnread, setChatUnread] = useState(0);
   useEffect(() => {
+    if (!canChat) return;
     let alive = true;
     const check = () => {
       if (document.hidden) return;
@@ -98,7 +101,7 @@ function App({ user }: { user: AuthUser }) {
     const t = window.setInterval(check, 5000);
     document.addEventListener('visibilitychange', check);
     return () => { alive = false; window.clearInterval(t); document.removeEventListener('visibilitychange', check); };
-  }, []);
+  }, [canChat]);
 
   // "Download Database": the whole MySQL database as a compressed .sql.gz
   // file from one consistent snapshot (backend app/services/db_backup.py).
@@ -128,7 +131,7 @@ function App({ user }: { user: AuthUser }) {
     }
   };
 
-  const navItems: { id: Page; label: string; icon: string }[] = [
+  const allNavItems: { id: Page; label: string; icon: string }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: 'fa-chart-line' },
     { id: 'analytics', label: 'Analytics', icon: 'fa-chart-bar' },
     { id: 'webchat', label: 'Chat', icon: 'fa-comments' },
@@ -141,9 +144,28 @@ function App({ user }: { user: AuthUser }) {
     { id: 'hungup', label: 'Hung Up', icon: 'fa-phone-slash' },
     { id: 'referrals', label: 'Referrals', icon: 'fa-gift' },
     { id: 'settings', label: 'Settings', icon: 'fa-sliders' },
+    { id: 'users', label: 'Users & Permissions', icon: 'fa-user-shield' },
   ];
+  // Only the menu items this user has permission for (a super admin has
+  // them all; Users & Permissions is for super admins only).
+  const navItems = allNavItems.filter((item) => (item.id === 'users' ? isSuperAdmin(user) : can(user, item.id)));
+  const canBackup = can(user, 'backup');
+
+  // The open page must be one they may see: else the first allowed one.
+  useEffect(() => {
+    if (navItems.length && !navItems.some((i) => i.id === currentPage)) setCurrentPage(navItems[0].id);
+  }, [currentPage, navItems.map((i) => i.id).join()]);
 
   const renderPage = () => {
+    if (!navItems.some((i) => i.id === currentPage)) {
+      return (
+        <div className="max-w-md mx-auto mt-16 text-center rounded-xl border border-gray-800 bg-gray-900 p-8">
+          <i className="fa-solid fa-lock text-3xl text-gray-600 mb-3"></i>
+          <p className="text-white font-semibold">No pages to show</p>
+          <p className="text-sm text-gray-400 mt-1">Your account has no permissions yet. Ask a super admin to give you access.</p>
+        </div>
+      );
+    }
     switch (currentPage) {
       case 'dashboard': return <Dashboard />;
       case 'realcall': return <RealCallSimulator />;
@@ -157,6 +179,7 @@ function App({ user }: { user: AuthUser }) {
       case 'webchat': return <WebsiteChat />;
       case 'analytics': return <Analytics />;
       case 'settings': return <SettingsHub />;
+      case 'users': return <UsersPermissions me={user} />;
       default: return <Dashboard />;
     }
   };
@@ -207,7 +230,7 @@ function App({ user }: { user: AuthUser }) {
 
         <div className="p-3 border-t border-gray-800 space-y-2">
           {/* Download Button */}
-          <button
+          {canBackup && <button
             data-tour="download-db"
             onClick={handleDownload}
             disabled={downloading}
@@ -219,7 +242,7 @@ function App({ user }: { user: AuthUser }) {
                 {downloading ? 'Exporting…' : downloadSuccess ? 'Downloaded!' : 'Download Database'}
               </span>
             )}
-          </button>
+          </button>}
           
           {/* Collapse Button */}
           <button
@@ -247,6 +270,7 @@ function App({ user }: { user: AuthUser }) {
                currentPage === 'followups' ? 'Follow-ups' :
                currentPage === 'inbound' ? 'Inbound Calls' : 
                currentPage === 'webchat' ? 'Chat' : 
+               currentPage === 'users' ? 'Users & Permissions' : 
                currentPage}
             </h2>
             <p className="text-sm text-gray-400">
@@ -262,6 +286,7 @@ function App({ user }: { user: AuthUser }) {
               {currentPage === 'followups' && 'Callback and meeting requests from chat and calls: who asked, when for, and what happens next'}
               {currentPage === 'analytics' && 'View call history and performance metrics'}
               {currentPage === 'settings' && 'Agent, calling, automation and system settings in one place'}
+              {currentPage === 'users' && 'Add users and choose which menu items each of them can open'}
             </p>
           </div>
           <div className="flex items-center gap-4">
@@ -283,7 +308,7 @@ function App({ user }: { user: AuthUser }) {
                     <div className="px-4 py-3 border-b border-gray-800">
                       <p className="text-sm font-medium text-white truncate">{user.name || 'Signed in'}</p>
                       <p className="text-xs text-gray-400 truncate">{user.email}</p>
-                      <span className="inline-block mt-1.5 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300">{user.role}</span>
+                      <span className="inline-block mt-1.5 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300">{isSuperAdmin(user) ? 'Super admin' : user.role}</span>
                     </div>
                     <button onClick={signOut}
                       className="w-full text-left px-4 py-2.5 text-sm text-gray-300 hover:bg-gray-800 hover:text-white flex items-center gap-2">

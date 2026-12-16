@@ -8,7 +8,11 @@ import { API_BASE } from './agentApi';
 
 const KEY = 'auth-session';
 
-export interface AuthUser { email: string; name: string; role: string }
+export interface AuthUser { email: string; name: string; role: string; permissions?: string[] }
+
+/** A super admin has every permission; other users only those given to them. */
+export const isSuperAdmin = (u: AuthUser) => u.role === 'super_admin';
+export const can = (u: AuthUser, perm: string) => isSuperAdmin(u) || (u.permissions || []).includes(perm);
 interface Session { token: string; expires_at: string; user: AuthUser }
 
 function read(): Session | null {
